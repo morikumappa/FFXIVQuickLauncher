@@ -25,6 +25,7 @@ namespace XIVLauncher.Common.Dalamud
         public enum DalamudInstallState
         {
             Ok,
+            Failed,
             OutOfDate,
         }
 
