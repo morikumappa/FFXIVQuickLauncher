@@ -126,7 +126,12 @@ public class Program
     {
         try
         {
+            // 步骤 1-2：wineboot -u + wineserver -w（上游实现）
             CompatibilityTools?.EnsurePrefix();
+
+            // 步骤 3-5：拷 d3d11/dxgi/d3dcompiler_47 + 完成标记（CN 五步幂等，计划 §11.0.5）
+            if (CompatibilityTools != null)
+                CnPrefixSetup.InstallGraphicsDlls(CompatibilityTools.Settings.CustomBinPath, CompatibilityTools.Settings.Prefix);
         }
         catch (Exception ex)
         {
