@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <OutputType>Exe</OutputType>
+        <!-- CN fork (macOS)：Exe→Library。原 exe 是 Windows 命名管道/共享内存的 ArgReader 宿主，mac 不用；
+             保持 Exe 会让自包含 AOT 发布报 NETSDK1150。Login 只用 ArgReaderSession 一个类型 -->
+        <OutputType>Library</OutputType>
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
