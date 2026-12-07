@@ -293,7 +293,9 @@ public sealed class CredentialService : ICredentialService
         type switch
         {
             CredType.WindowsCredManager => new CredentialManager(credData),
-            CredType.WindowsHello       => new WindowsHello(credData),
+            // CN fork (macOS)：WindowsHello 依赖 WinRT，WindowsHello.cs 已从编译中排除；
+            // 凭据兜底走 CredentialManager 换 Keychain 的导出回调（计划 §5.4.1），此处显式失败不静默
+            CredType.WindowsHello       => throw new PlatformNotSupportedException("Windows Hello 在 macOS 上不可用，请改用\"无加密\"或 Keychain 方案"),
             CredType.NoEncryption       => new NoCred(),
             _                           => throw new ArgumentOutOfRangeException(nameof(type), type, "未知的凭据类型")
         };

@@ -10,7 +10,7 @@
 
     <PropertyGroup>
         <OutputType>Library</OutputType>
-        <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+        <TargetFramework>net10.0</TargetFramework>
         <LangVersion>latest</LangVersion>
         <Deterministic>true</Deterministic>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -19,6 +19,12 @@
 
     <ItemGroup>
         <ProjectReference Include="..\XIVLauncher.Core\XIVLauncher.Core.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- CN fork (macOS)：WindowsHello.cs 用 WinRT（Windows.Security.*），net10.0 无 Windows SDK 投影，编译排除；
+             CredentialService 工厂处已打桩抛 PlatformNotSupportedException -->
+        <Compile Remove="Cred\Providers\WindowsHello.cs" />
     </ItemGroup>
 
     <ItemGroup>
