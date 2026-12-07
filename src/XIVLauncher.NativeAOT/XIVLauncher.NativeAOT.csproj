@@ -32,8 +32,12 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="3.3.4-beta1.23055.4" />
     <PackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="8.0.0-*" />
-    <PackageReference Include="Microsoft.DotNet.ILCompiler" Version="8.0.22" />
-    <PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="8.0.22" />
+    <!-- CN fork: 上游把 ILCompiler / ILLink 钉在 8.0.22，但本机 SDK 8.0.428 自带 runtime pack 8.0.34，
+         版本错配会报 "Overriding System.Private.CoreLib.dll with a newer version is not supported"
+         并让 dotnet publish 退出码变 1（Xcode build phase 会因此中断）。
+         交给 SDK 自动匹配版本，勿再显式钉版本。 -->
+    <!-- <PackageReference Include="Microsoft.DotNet.ILCompiler" Version="8.0.22" /> -->
+    <!-- <PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="8.0.22" /> -->
   </ItemGroup>
   <ItemGroup>
     <RdXmlFile Include="rd.xml" />
