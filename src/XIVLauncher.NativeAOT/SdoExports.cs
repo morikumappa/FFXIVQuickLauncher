@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using MarshalUTF8Extensions;
 using Serilog;
+using XIVLauncher.Common;
+using XIVLauncher.Common.Game.Patch.PatchList;
 using XIVLauncher.Accounts.DeviceProfiles;
 using XIVLauncher.Core;
 using XIVLauncher.Game;
@@ -29,6 +31,8 @@ namespace XIVLauncher.NativeAOT;
 [JsonSerializable(typeof(SdoExports.SdoPollResult))]
 [JsonSerializable(typeof(SdoExports.SdoCancelResult))]
 [JsonSerializable(typeof(SdoExports.SdoStartGameResult))]
+[JsonSerializable(typeof(SdoUpdateCheckResult))]
+[JsonSerializable(typeof(PatchListEntry[]))]
 internal partial class SdoJsonContext : JsonSerializerContext
 {
 }
@@ -366,8 +370,16 @@ public static class SdoExports
         NotImplemented(nameof(TrySdoRepairLaunch), "修复流程待 P5");
 
     [UnmanagedCallersOnly(EntryPoint = "tryGameCheckUpdate")]
-    public static nint TryGameCheckUpdate(nint gamePath) =>
-        NotImplemented(nameof(TryGameCheckUpdate), "版本检查走国服 POST {AreaPatch}/http/win32/shanda_release_chs_game/{ver}（P5，§9.1）");
+    public static nint TryGameCheckUpdate(nint gamePath) => Run(() =>
+    {
+        var path = Marshal.PtrToStringUTF8(gamePath) ?? string.Empty;
+        var gamePathDir = new DirectoryInfo(path);
+        if (!gamePathDir.Exists)
+            return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
+
+        var result = SdoGameUpdateServices.CheckGameUpdateAsync(gamePathDir).GetAwaiter().GetResult();
+        return result;
+    });
 
     [UnmanagedCallersOnly(EntryPoint = "tryGameApplyPatch")]
     public static nint TryGameApplyPatch(nint gamePath) =>
@@ -429,6 +441,7 @@ public static class SdoExports
             SdoPollResult r        => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoPollResult),
             SdoCancelResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoCancelResult),
             SdoStartGameResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoStartGameResult),
+            SdoUpdateCheckResult r => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoUpdateCheckResult),
             _                      => throw new InvalidOperationException($"Unknown result type {result.GetType().Name}")
         };
         return MarshalUtf8.StringToHGlobal(json);
