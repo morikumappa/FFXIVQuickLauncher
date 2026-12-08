@@ -12,7 +12,9 @@ namespace XIVLauncher.NativeAOT.Support;
 /// 4.   拷 d3dcompiler_47.dll（override 强制 d3dcompiler_47=n，缺它着色器编译必挂；旧文件改名 .dll.old 保留回滚）
 /// 5.   写完成标记
 /// 不写注册表、不加字体/DPI（v3.7 冒烟实测裸 prefix 即可，计划 §11.0.4b）。
-/// 注意：d3d11/dxgi 不是 wine builtin（v3.8 实测删掉即 exit 53），这里显式拷贝是幂等保险。
+/// 注意：d3d11/dxgi 内容即 app 包 builtin（xom 定制 wine 的 DXMT 前端，MD5 同源已验证），
+/// 但必须显式落盘到 system32（v3.8 实测删掉即 exit 53——默认 DLL 搜索不覆盖 override 场景）；
+/// 上游 ff083aa 的 PrefixMigrator.updateGraphicsDLLs() 每次启动也用同一源刷新，两者自洽。
 /// </summary>
 public static class CnPrefixSetup
 {
