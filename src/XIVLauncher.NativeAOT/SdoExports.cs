@@ -1,12 +1,15 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MarshalUTF8Extensions;
 using Serilog;
+using XIVLauncher.Accounts.DeviceProfiles;
 using XIVLauncher.Game;
 using XIVLauncher.Login.Channels;
 using XIVLauncher.Login.Client;
 using XIVLauncher.Login.Exceptions;
+using XIVLauncher.Login.Models;
 using XIVLauncher.NativeAOT.Support;
 
 namespace XIVLauncher.NativeAOT;
@@ -20,6 +23,10 @@ namespace XIVLauncher.NativeAOT;
 [JsonSerializable(typeof(SdoExports.SdoErrorResult))]
 [JsonSerializable(typeof(SdoExports.SdoEndpointResult))]
 [JsonSerializable(typeof(SdoExports.SdoLoginResult))]
+[JsonSerializable(typeof(SdoExports.SdoQrStartResult))]
+[JsonSerializable(typeof(SdoExports.SdoPushStartResult))]
+[JsonSerializable(typeof(SdoExports.SdoPollResult))]
+[JsonSerializable(typeof(SdoExports.SdoCancelResult))]
 internal partial class SdoJsonContext : JsonSerializerContext
 {
 }
@@ -35,6 +42,17 @@ public static class SdoExports
     /// SessionID 登录阶段为空（启动游戏前一刻经 TGT 实时获取，见 OAuthLoginResult 注释）。
     /// </summary>
     public record SdoLoginResult(string State, string SndaId, string SessionId, string QuickLoginSecret, string Tgt, string Guid, string InputUserId);
+
+    /// <summary>扫码登录 Start 返回：二维码 PNG 的 base64 + 后续 Poll/Cancel 用的会话句柄</summary>
+    public record SdoQrStartResult(string QrPngBase64, int Handle);
+
+    /// <summary>推送确认 Start 返回：序列号（手机上显示的确认码）+ 会话句柄</summary>
+    public record SdoPushStartResult(string SerialNum, int Handle);
+
+    /// <summary>Poll 统一返回：State = waiting（继续轮询）/ expired（二维码或推送超时，需重新 Start）/ ok（其余字段为登录结果）</summary>
+    public record SdoPollResult(string State, string SndaId, string SessionId, string QuickLoginSecret, string Tgt, string Guid, string InputUserId);
+
+    public record SdoCancelResult(bool Ok);
 
     // ---------- 已实现 ----------
 
@@ -93,23 +111,184 @@ public static class SdoExports
         return ToSdoLoginResult(result);
     });
 
-    // ---------- 仍为骨架 ----------
+    // ---------- 扫码 / 推送（有状态，Start/Poll/Cancel 三段式，会话在托管侧持句柄） ----------
+
+    /// <summary>
+    /// 跨 ABI 会话：轮询细节（QRCodeLoginChannel.WaitForScanAsync / SlideLoginChannel.WaitForSlideAsync 是私有方法）
+    /// 在这里按 channel 语义重写为非阻塞单次查询，Swift 侧定时调 Poll。会话短生命周期，句柄即字典键。
+    /// </summary>
+    private sealed class SdoInteractiveSession
+    {
+        public required LoginChannelContext   Context;
+        public required DeviceProfileSnapshot Profile;
+        public required string                Guid;
+        public required CancellationTokenSource Expiration;
+        public string CodeKey        = string.Empty; // QR
+        public string PushSessionKey = string.Empty; // 推送
+        public string Account        = string.Empty; // 推送登录的账号（Start 入参回带）
+    }
+
+    private static readonly ConcurrentDictionary<int, SdoInteractiveSession> InteractiveSessions = new();
+    private static int interactiveSessionId;
+
+    private const int QR_CODE_EXPIRATION_TIME = 300 * 1000;
+    private const int SLIDE_EXPIRATION_TIME   = 30 * 1000;
+    private const int AUTO_LOGIN_KEEP_DAYS    = 30;
 
     [UnmanagedCallersOnly(EntryPoint = "trySdoQrLoginStart")]
-    public static nint TrySdoQrLoginStart() =>
-        NotImplemented(nameof(TrySdoQrLoginStart), "扫码登录是有状态流程（Start/Poll/Complete），待 P2 与 SdoQrSheet 一起接");
+    public static nint TrySdoQrLoginStart() => Run(() =>
+    {
+        var profile = CnDeviceProfile.Load();
+        var context = new LoginChannelContext(profile);
+        var guid    = context.GetGUIDAsync().GetAwaiter().GetResult();
+        var qr      = context.GetQRCodeAsync(QR_CODE_EXPIRATION_TIME).GetAwaiter().GetResult();
+
+        var session = new SdoInteractiveSession
+        {
+            Context = context, Profile = profile, Guid = guid,
+            CodeKey = qr.CodeKey, Expiration = qr.CTS
+        };
+        var handle = Interlocked.Increment(ref interactiveSessionId);
+        InteractiveSessions[handle] = session;
+        Log.Information("SDO QR start: handle={Handle}", handle);
+        return new SdoQrStartResult(Convert.ToBase64String(qr.QRCode), handle);
+    });
 
     [UnmanagedCallersOnly(EntryPoint = "trySdoQrLoginPoll")]
-    public static nint TrySdoQrLoginPoll() =>
-        NotImplemented(nameof(TrySdoQrLoginPoll), "扫码登录是有状态流程（Start/Poll/Complete），待 P2 与 SdoQrSheet 一起接");
+    public static nint TrySdoQrLoginPoll(nint handle) => Run(() =>
+    {
+        var session = GetSession(handle);
+        if (session.Expiration.IsCancellationRequested)
+        {
+            RemoveSession((int)handle);
+            return new SdoPollResult("expired", "", "", "", "", "", "");
+        }
 
-    [UnmanagedCallersOnly(EntryPoint = "trySdoQrLoginComplete")]
-    public static nint TrySdoQrLoginComplete(bool repair) =>
-        NotImplemented(nameof(TrySdoQrLoginComplete), "扫码登录是有状态流程（Start/Poll/Complete），待 P2 与 SdoQrSheet 一起接");
+        var result = session.Context.GetJSONAsync
+        (
+            "codeKeyLogin.json",
+            [$"codeKey={session.CodeKey}", $"guid={session.Guid}", "autoLoginFlag=1", $"autoLoginKeepTime={AUTO_LOGIN_KEEP_DAYS}", "maxsize=97"]
+        ).GetAwaiter().GetResult();
+
+        if (result.ReturnCode == 0 && result.Data.NextAction == 0)
+        {
+            var sndaId  = result.Data.SndaID;
+            var tgt     = result.Data.Tgt;
+            var account = !string.IsNullOrEmpty(result.Data.InputUserID)
+                              ? result.Data.InputUserID
+                              : session.Context.GetAccountGroupAsync(tgt, sndaId).GetAwaiter().GetResult() ?? sndaId;
+            var login = LoginChannelContext.BuildOkLoginResult
+            (
+                account, sndaId, null, result.Data.QuickLoginSecret,
+                LoginType.QRCode, tgt, session.Guid, session.Profile
+            );
+            RemoveSession((int)handle);
+            return PollOk(ToSdoLoginResult(login));
+        }
+
+        if (result.ReturnCode == (int)LoginExceptionCode.QrCodeVerifyFailed)
+            return new SdoPollResult("waiting", "", "", "", "", "", "");
+
+        RemoveSession((int)handle);
+        if (result.Data.FailReason == "二维码不存在或已过期，请重试")
+            return new SdoPollResult("expired", "", "", "", "", "", "");
+
+        // 错误走统一 {"Error":...} 出口（Run 捕获 LoginException），Swift 侧已映射中文
+        throw new LoginException(result.ReturnCode, result.Data.FailReason);
+    });
 
     [UnmanagedCallersOnly(EntryPoint = "trySdoQrLoginCancel")]
-    public static nint TrySdoQrLoginCancel() =>
-        NotImplemented(nameof(TrySdoQrLoginCancel), "扫码登录是有状态流程（Start/Poll/Complete），待 P2 与 SdoQrSheet 一起接");
+    public static nint TrySdoQrLoginCancel(nint handle) => Run(() => CancelSession(handle));
+
+    [UnmanagedCallersOnly(EntryPoint = "trySdoPushLoginStart")]
+    public static nint TrySdoPushLoginStart(nint account) => Run(() =>
+    {
+        var accountName = Marshal.PtrToStringUTF8(account) ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(accountName))
+            return new SdoErrorResult("推送登录需要先填写盛趣通行证账号");
+
+        var profile = CnDeviceProfile.Load();
+        var context = new LoginChannelContext(profile);
+        var guid    = context.GetGUIDAsync().GetAwaiter().GetResult();
+        // 先取消上一笔未完成的推送（SlideLoginChannel 同款前置），避免同账号多笔推送互锁
+        context.CancelPushMessageLoginAsync(string.Empty, guid).GetAwaiter().GetResult();
+        var push = context.SendPushMessageAsync(accountName, SLIDE_EXPIRATION_TIME).GetAwaiter().GetResult();
+
+        var session = new SdoInteractiveSession
+        {
+            Context = context, Profile = profile, Guid = guid,
+            PushSessionKey = push.PushMSGSessionKey, Expiration = push.SlideExpiration,
+            Account = accountName
+        };
+        var handle = Interlocked.Increment(ref interactiveSessionId);
+        InteractiveSessions[handle] = session;
+        Log.Information("SDO push start: handle={Handle} serial={Serial}", handle, push.PushMSGSerialNum);
+        return new SdoPushStartResult(push.PushMSGSerialNum, handle);
+    });
+
+    [UnmanagedCallersOnly(EntryPoint = "trySdoPushLoginPoll")]
+    public static nint TrySdoPushLoginPoll(nint handle) => Run(() =>
+    {
+        var session = GetSession(handle);
+        if (session.Expiration.IsCancellationRequested)
+        {
+            RemoveSession((int)handle);
+            return new SdoPollResult("expired", "", "", "", "", "", "");
+        }
+
+        var result = session.Context.GetJSONAsync
+        (
+            "pushMessageLogin.json",
+            [$"pushMsgSessionKey={session.PushSessionKey}", $"guid={session.Guid}"]
+        ).GetAwaiter().GetResult();
+
+        switch (result.ReturnCode)
+        {
+            case 0:
+            {
+                var login = LoginChannelContext.BuildOkLoginResult
+                (
+                    session.Account, result.Data.SndaID, null, result.Data.QuickLoginSecret,
+                    LoginType.Slide, result.Data.Tgt, session.Guid, session.Profile
+                );
+                RemoveSession((int)handle);
+                return PollOk(ToSdoLoginResult(login));
+            }
+            case -10516808: // 手机端尚未确认（SlideLoginChannel 同款等待码）
+                return new SdoPollResult("waiting", "", "", "", "", "", "");
+            default:
+                RemoveSession((int)handle);
+                throw new LoginException(result.ReturnCode, result.Data.FailReason);
+        }
+    });
+
+    [UnmanagedCallersOnly(EntryPoint = "trySdoPushLoginCancel")]
+    public static nint TrySdoPushLoginCancel(nint handle) => Run(() => CancelSession(handle));
+
+    // ---------- 内部 ----------
+
+    private static SdoInteractiveSession GetSession(nint handle)
+    {
+        if (!InteractiveSessions.TryGetValue((int)handle, out var session))
+            throw new LoginException(0, "会话不存在或已结束，请重新发起登录");
+        return session;
+    }
+
+    private static void RemoveSession(int handle)
+    {
+        if (InteractiveSessions.TryRemove(handle, out var session))
+            session.Expiration.Dispose();
+    }
+
+    private static SdoCancelResult CancelSession(nint handle)
+    {
+        if (InteractiveSessions.TryRemove((int)handle, out var session))
+            session.Expiration.Cancel();
+        return new SdoCancelResult(true);
+    }
+
+    private static SdoPollResult PollOk(SdoLoginResult login) =>
+        new("ok", login.SndaId, login.SessionId, login.QuickLoginSecret, login.Tgt, login.Guid, login.InputUserId);
 
     /// <summary>
     /// 正式占位而非未实现：mac 上 WeGame 依赖 version.dll 劫持 + NamedPipe，不可行（开发计划 §0）。
@@ -182,10 +361,14 @@ public static class SdoExports
     {
         var json = result switch
         {
-            SdoErrorResult e    => JsonSerializer.Serialize(e, SdoJsonContext.Default.SdoErrorResult),
-            SdoEndpointResult r => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoEndpointResult),
-            SdoLoginResult r    => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoLoginResult),
-            _                   => throw new InvalidOperationException($"Unknown result type {result.GetType().Name}")
+            SdoErrorResult e       => JsonSerializer.Serialize(e, SdoJsonContext.Default.SdoErrorResult),
+            SdoEndpointResult r    => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoEndpointResult),
+            SdoLoginResult r       => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoLoginResult),
+            SdoQrStartResult r     => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoQrStartResult),
+            SdoPushStartResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoPushStartResult),
+            SdoPollResult r        => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoPollResult),
+            SdoCancelResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoCancelResult),
+            _                      => throw new InvalidOperationException($"Unknown result type {result.GetType().Name}")
         };
         return MarshalUtf8.StringToHGlobal(json);
     }
