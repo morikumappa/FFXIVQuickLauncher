@@ -428,6 +428,7 @@ public static class SdoExports
             SdoPushStartResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoPushStartResult),
             SdoPollResult r        => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoPollResult),
             SdoCancelResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoCancelResult),
+            SdoStartGameResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoStartGameResult),
             _                      => throw new InvalidOperationException($"Unknown result type {result.GetType().Name}")
         };
         return MarshalUtf8.StringToHGlobal(json);
