@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using MarshalUTF8Extensions;
 using Serilog;
 using XIVLauncher.Accounts.DeviceProfiles;
+using XIVLauncher.Core;
 using XIVLauncher.Game;
 using XIVLauncher.Login.Channels;
 using XIVLauncher.Login.Client;
@@ -27,6 +28,7 @@ namespace XIVLauncher.NativeAOT;
 [JsonSerializable(typeof(SdoExports.SdoPushStartResult))]
 [JsonSerializable(typeof(SdoExports.SdoPollResult))]
 [JsonSerializable(typeof(SdoExports.SdoCancelResult))]
+[JsonSerializable(typeof(SdoExports.SdoStartGameResult))]
 internal partial class SdoJsonContext : JsonSerializerContext
 {
 }
@@ -53,6 +55,9 @@ public static class SdoExports
     public record SdoPollResult(string State, string SndaId, string SessionId, string QuickLoginSecret, string Tgt, string Guid, string InputUserId);
 
     public record SdoCancelResult(bool Ok);
+
+    /// <summary>启动游戏返回：wine 侧进程 PID（0 = 未知，如游戏窗口等待已越过）</summary>
+    public record SdoStartGameResult(int Pid);
 
     // ---------- 已实现 ----------
 
@@ -264,6 +269,61 @@ public static class SdoExports
 
     [UnmanagedCallersOnly(EntryPoint = "trySdoPushLoginCancel")]
     public static nint TrySdoPushLoginCancel(nint handle) => Run(() => CancelSession(handle));
+
+    // ---------- 启动游戏（P4：TGT 实时换 SID → 端点解析 → 明文参数 → wine 启动） ----------
+
+    /// <summary>
+    /// P4 启动链（§8/§5.2）：登录会话（sndaId/tgt/guid）→ GetSessionIDAsync 实时换一次性
+    /// session ticket → GameServerEndpoint 取第一条记录 → GameLauncher 拼明文参数
+    /// （-AppID/Dev.*/Dev.TestSID/XL.SndaId，-AreaID 经 additionalArguments 注入保留）
+    /// → CompatibilityTools.RunInPrefix 由 wine 启动 game/ffxiv_dx11.exe。
+    /// 参数走明文（§11.0.1：launcher.ini 的 IsEncryptArgs=true 但游戏命令行实为明文）。
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "trySdoStartGame")]
+    public static nint TrySdoStartGame(nint loginResultJson) => Run(() =>
+    {
+        var json = Marshal.PtrToStringUTF8(loginResultJson) ?? string.Empty;
+        var login = string.IsNullOrEmpty(json)
+            ? null
+            : JsonSerializer.Deserialize(json, SdoJsonContext.Default.SdoLoginResult);
+        if (login == null || string.IsNullOrEmpty(login.Tgt) || string.IsNullOrEmpty(login.Guid))
+            return new SdoErrorResult("缺少 tgt/guid 会话，请先完成登录");
+
+        var gamePath = Program.Config?.GamePath;
+        if (gamePath == null || !gamePath.Exists)
+            return new SdoErrorResult("未设置国服游戏目录，请先在设置中选择游戏安装路径");
+
+        // TGT 实时换 ticket（单次有效，不复用缓存——AtmoOmen EnsureFreshSessionIDAsync 同款语义）
+        var profile = CnDeviceProfile.Load();
+        var context = new LoginChannelContext(profile);
+        var sessionId = context.GetSessionIDAsync(login.Tgt, login.Guid).GetAwaiter().GetResult();
+        Log.Information("SDO start: session ticket len={Len}", sessionId.Length);
+
+        var endpoint = GameServerEndpoint.ResolveAsync().GetAwaiter().GetResult();
+
+        var launcher = new GameLauncher();
+        var process = launcher.LaunchGame
+        (
+            request => Program.CompatibilityTools!.RunInPrefix
+            (
+                $"\"{request.EXEPath}\" {request.Arguments}",
+                request.WorkingDirectory,
+                request.Environment,
+                writeLog: true
+            ),
+            sessionId,
+            login.SndaId,
+            endpoint,
+            // §5.2：UI 不做大区选择但参数保留 -AreaID（取第一条记录）；regex 按 key=value 捕获
+            $"-AreaID={endpoint.AreaID}",
+            gamePath,
+            encryptArguments: false,
+            DPIAwareness.Unaware
+        );
+
+        Log.Information("SDO start: game launched, pid={Pid}", process?.ProcessID ?? 0);
+        return new SdoStartGameResult(process?.ProcessID ?? 0);
+    });
 
     // ---------- 内部 ----------
 
