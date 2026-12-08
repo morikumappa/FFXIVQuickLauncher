@@ -33,6 +33,8 @@ namespace XIVLauncher.NativeAOT;
 [JsonSerializable(typeof(SdoExports.SdoStartGameResult))]
 [JsonSerializable(typeof(SdoUpdateCheckResult))]
 [JsonSerializable(typeof(PatchListEntry[]))]
+[JsonSerializable(typeof(SdoIntegrityResult))]
+[JsonSerializable(typeof(SdoIntegrityProblem[]))]
 internal partial class SdoJsonContext : JsonSerializerContext
 {
 }
@@ -381,6 +383,19 @@ public static class SdoExports
         return result;
     });
 
+    /// <summary>P5 修复工具地基（§9.2）：V3 官方清单逐文件校验，deep=false 只比 size，deep=true 全量 MD5</summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryGameIntegrityCheck")]
+    public static nint TryGameIntegrityCheck(nint gamePath, bool deep) => Run(() =>
+    {
+        var path = Marshal.PtrToStringUTF8(gamePath) ?? string.Empty;
+        var gamePathDir = new DirectoryInfo(path);
+        if (!gamePathDir.Exists)
+            return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
+
+        var result = SdoGameUpdateServices.CheckIntegrityAsync(gamePathDir, deep).GetAwaiter().GetResult();
+        return result;
+    });
+
     [UnmanagedCallersOnly(EntryPoint = "tryGameApplyPatch")]
     public static nint TryGameApplyPatch(nint gamePath) =>
         NotImplemented(nameof(TryGameApplyPatch), "ZiPatch 四补丁移植中（P5，§9.1）");
@@ -442,6 +457,7 @@ public static class SdoExports
             SdoCancelResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoCancelResult),
             SdoStartGameResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoStartGameResult),
             SdoUpdateCheckResult r => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoUpdateCheckResult),
+            SdoIntegrityResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoIntegrityResult),
             _                      => throw new InvalidOperationException($"Unknown result type {result.GetType().Name}")
         };
         return MarshalUtf8.StringToHGlobal(json);
