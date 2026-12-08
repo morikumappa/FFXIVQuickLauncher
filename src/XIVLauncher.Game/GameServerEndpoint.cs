@@ -12,6 +12,16 @@ public sealed class GameServerEndpoint
 
     private static GameServerEndpoint? CachedEndpoint;
 
+    // CN fork：serverlist_new.js 实测还带 Areaid/AreaName/AreaPatch（合服后仍需 -AreaID 语义，计划 §5.2/§9.1）
+    [JsonPropertyName("Areaid")]
+    public string AreaId { get; set; } = string.Empty;
+
+    [JsonPropertyName("AreaName")]
+    public string AreaName { get; set; } = string.Empty;
+
+    [JsonPropertyName("AreaPatch")]
+    public string AreaPatchHost { get; set; } = string.Empty;
+
     [JsonPropertyName("AreaLobby")]
     public string LobbyHost { get; set; } = string.Empty;
 
