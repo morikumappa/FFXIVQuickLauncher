@@ -157,12 +157,11 @@ public sealed class LoginChannelContext
         CancellationToken cancellationToken = default
     )
     {
+        // CN fork：匿名对象无法进 source-gen，NativeAOT 下反射序列化被禁用
         var captchaInfo = JsonSerializer.Serialize
         (
-            new
-            {
-                picCode = captchaCode
-            }
+            new PicCodeRequest(captchaCode),
+            LoginJsonContext.Default.PicCodeRequest
         );
 
         return GetJSONAsSdoClient
@@ -388,7 +387,10 @@ public sealed class LoginChannelContext
     {
         try
         {
-            var result = JsonSerializer.Deserialize<LoginResponse>(reply)!;
+            // CN fork：NativeAOT 下反射反序列化被禁用，走 source-gen（LoginJsonContext）
+            var result = JsonSerializer.Deserialize(reply, LoginJsonContext.Default.LoginResponse)!;
+            // CN fork：限流/风控响应可能缺 data 字段，统一补空对象，下游 20 处 .Data.* 解引用全部安全
+            result.Data ??= new LoginResponse.LoginResponseData();
             Log.Information
             (
                 "{EndPoint}:ErrorType={ResultErrorType}:ReturnCode={ResultReturnCode}:FailReason:{DataFailReason}:NextAction={DataNextAction}",

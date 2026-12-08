@@ -14,7 +14,7 @@ public sealed class GameServerEndpoint
 
     // CN fork：serverlist_new.js 实测还带 Areaid/AreaName/AreaPatch（合服后仍需 -AreaID 语义，计划 §5.2/§9.1）
     [JsonPropertyName("Areaid")]
-    public string AreaId { get; set; } = string.Empty;
+    public string AreaID { get; set; } = string.Empty;
 
     [JsonPropertyName("AreaName")]
     public string AreaName { get; set; } = string.Empty;
@@ -52,7 +52,8 @@ public sealed class GameServerEndpoint
         json = json["var servers=".Length..];
         json = json[..^1];
 
-        var endpoints = JsonSerializer.Deserialize<GameServerEndpoint[]>(json) ?? [];
+        // CN fork：NativeAOT 下反射反序列化被禁用，走 source-gen
+        var endpoints = JsonSerializer.Deserialize(json, GameServerEndpointJsonContext.Default.GameServerEndpointArray) ?? [];
         var endpoint = endpoints.FirstOrDefault
         (candidate =>
              !string.IsNullOrWhiteSpace(candidate.LobbyHost)    &&
@@ -66,4 +67,10 @@ public sealed class GameServerEndpoint
         Volatile.Write(ref CachedEndpoint, endpoint);
         return endpoint;
     }
+}
+
+/// <summary>CN fork (macOS NativeAOT)：serverlist 反序列化走 source-gen。</summary>
+[JsonSerializable(typeof(GameServerEndpoint[]))]
+internal partial class GameServerEndpointJsonContext : JsonSerializerContext
+{
 }
