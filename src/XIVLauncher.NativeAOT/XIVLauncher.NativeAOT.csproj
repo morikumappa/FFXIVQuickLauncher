@@ -1,12 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <!-- CN fork: net8.0 → net10.0，为引用 AtmoOmen 登录内核（其五工程为 net10.0，.NET 不允许引用更高 TFM）；
+         pbxproj 构建脚本的 publish 输出路径已同步改 net10.0 -->
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PublishAot>true</PublishAot>
     <NativeLib>Shared</NativeLib>
-    <LangVersion>10.0</LangVersion>
+    <LangVersion>latest</LangVersion>
     <WarningLevel>4</WarningLevel>
   </PropertyGroup>
 
@@ -22,6 +24,9 @@
     <ProjectReference Include="..\XIVLauncher.Common.Unix\XIVLauncher.Common.Unix.csproj" />
     <ProjectReference Include="..\XIVLauncher.Common.Windows\XIVLauncher.Common.Windows.csproj" />
     <ProjectReference Include="..\XIVLauncher.Common\XIVLauncher.Common.csproj" />
+    <!-- CN fork：AtmoOmen 登录内核（submodule XIVLauncher-CN/source，branch cn-de-windows）。
+         ProjectReference 会传递带入 Accounts/ArgReader/Core/Game，去 Windows 化已在 cn-de-windows 完成 -->
+    <ProjectReference Include="..\..\..\..\XIVLauncher-CN\source\src\XIVLauncher.Login\XIVLauncher.Login.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Remove="Microsoft.DotNet.ILCompiler" />
