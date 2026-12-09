@@ -535,9 +535,9 @@ public class IndexedZiPatchInstaller : IDisposable
 
             using HttpRequestMessage req = new(HttpMethod.Get, SourceUrl);
             req.Headers.Range = new() { Unit = "bytes" };
-            // 国服补丁：SDO CDN 对超 32 段的多段 Range 请求会拒绝（otc 实测结论，计划 §9.1①）
-            foreach (var (rangeFrom, rangeToExclusive) in offsets.Take(32))
+            foreach (var (rangeFrom, rangeToExclusive) in offsets.Take(400))
                 req.Headers.Range.Ranges.Add(new(rangeFrom, rangeToExclusive + 1));
+            // "1000000000-1000000000,": 22 bytes; 22x400=8800 bytes in HTTP header should be fine?
 
             if (this.sid != null)
                 req.Headers.Add("X-Patch-Unique-Id", this.sid);

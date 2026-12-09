@@ -23,8 +23,7 @@ namespace XIVLauncher.Common.Game.Patch.PatchList
             var name = this.Deconstruct().Groups[3].Captures[0].Value;
 
             // The URL doesn't have the "ffxiv" part for ffxiv repo. Let's fake it for readability.
-            // 国服的游戏仓库哈希是 c38effbc（国际服为 4e9a232b，计划 §9.1④）；mac 路径只影响日志与 PatchVerifier key 名
-            return name == "c38effbc" ? "ffxiv" : name;
+            return name == "4e9a232b" ? "ffxiv" : name;
         }
 
         public Repository GetRepo()

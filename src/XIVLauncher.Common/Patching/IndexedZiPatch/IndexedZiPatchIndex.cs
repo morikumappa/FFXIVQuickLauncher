@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using XIVLauncher.Common.Patching.ZiPatch;
@@ -95,16 +94,7 @@ public class IndexedZiPatchIndex
     public IndexedZiPatchTargetFile this[string name] => this.targetFiles[IndexOf(name)];
     public int IndexOf(string name) => this.targetFiles.FindIndex(x => x.RelativePath == NormalizePath(name));
     public int Length => this.targetFiles.Count;
-    public string VersionName
-    {
-        get
-        {
-            var fileName = this.sourceFiles.Last();
-            // 国服补丁文件名带小写后缀（如 D2026.06.18.0000.0000a.patch），定长截取会把后缀算进版本号（计划 §9.1③）
-            var match = Regex.Match(fileName, @"[A-Z](?<version>[0-9.]+)[a-z]*\.patch");
-            return match.Success ? match.Groups["version"].Value : fileName.Substring(1, fileName.Length - 7);
-        }
-    }
+    public string VersionName => this.sourceFiles.Last().Substring(1, this.sourceFiles.Last().Length - 7);
     public string VersionFileBase => ExpacVersion == ExpacVersionBoot ? "ffxivboot" : ExpacVersion == ExpacVersionBaseGame ? "ffxivgame" : $"sqpack/ex{ExpacVersion}/ex{ExpacVersion}";
     public string VersionFileVer => VersionFileBase + ".ver";
     public string VersionFileBck => VersionFileBase + ".bck";

@@ -5,7 +5,6 @@ using System.Text.Json.Serialization;
 using MarshalUTF8Extensions;
 using Serilog;
 using XIVLauncher.Common;
-using XIVLauncher.Common.Game.Patch.PatchList;
 using XIVLauncher.Accounts.DeviceProfiles;
 using XIVLauncher.Core;
 using XIVLauncher.Game;
@@ -31,8 +30,6 @@ namespace XIVLauncher.NativeAOT;
 [JsonSerializable(typeof(SdoExports.SdoPollResult))]
 [JsonSerializable(typeof(SdoExports.SdoCancelResult))]
 [JsonSerializable(typeof(SdoExports.SdoStartGameResult))]
-[JsonSerializable(typeof(SdoUpdateCheckResult))]
-[JsonSerializable(typeof(PatchListEntry[]))]
 [JsonSerializable(typeof(SdoIntegrityResult))]
 [JsonSerializable(typeof(SdoIntegrityProblem[]))]
 internal partial class SdoJsonContext : JsonSerializerContext
@@ -371,18 +368,6 @@ public static class SdoExports
     public static nint TrySdoRepairLaunch() =>
         NotImplemented(nameof(TrySdoRepairLaunch), "修复流程待 P5");
 
-    [UnmanagedCallersOnly(EntryPoint = "tryGameCheckUpdate")]
-    public static nint TryGameCheckUpdate(nint gamePath) => Run(() =>
-    {
-        var path = Marshal.PtrToStringUTF8(gamePath) ?? string.Empty;
-        var gamePathDir = new DirectoryInfo(path);
-        if (!gamePathDir.Exists)
-            return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
-
-        var result = SdoGameUpdateServices.CheckGameUpdateAsync(gamePathDir).GetAwaiter().GetResult();
-        return result;
-    });
-
     /// <summary>P5 修复工具地基（§9.2）：V3 官方清单逐文件校验，deep=false 只比 size，deep=true 全量 MD5</summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameIntegrityCheck")]
     public static nint TryGameIntegrityCheck(nint gamePath, bool deep) => Run(() =>
@@ -392,7 +377,7 @@ public static class SdoExports
         if (!gamePathDir.Exists)
             return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
 
-        var result = SdoGameUpdateServices.CheckIntegrityAsync(gamePathDir, deep).GetAwaiter().GetResult();
+        var result = SdoV3Services.CheckIntegrityAsync(gamePathDir, deep).GetAwaiter().GetResult();
         return result;
     });
 
@@ -456,7 +441,6 @@ public static class SdoExports
             SdoPollResult r        => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoPollResult),
             SdoCancelResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoCancelResult),
             SdoStartGameResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoStartGameResult),
-            SdoUpdateCheckResult r => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoUpdateCheckResult),
             SdoIntegrityResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoIntegrityResult),
             _                      => throw new InvalidOperationException($"Unknown result type {result.GetType().Name}")
         };

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace XIVLauncher.Common.Game.Patch.PatchList
 {
-    public class PatchListParser
+    class PatchListParser
     {
         public static PatchListEntry[] Parse(string list)
         {
