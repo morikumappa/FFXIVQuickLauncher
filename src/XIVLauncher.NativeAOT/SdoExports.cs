@@ -32,6 +32,9 @@ namespace XIVLauncher.NativeAOT;
 [JsonSerializable(typeof(SdoExports.SdoStartGameResult))]
 [JsonSerializable(typeof(SdoIntegrityResult))]
 [JsonSerializable(typeof(SdoIntegrityProblem[]))]
+[JsonSerializable(typeof(SdoRepairResult))]
+[JsonSerializable(typeof(SdoRepairFileResult[]))]
+[JsonSerializable(typeof(SdoRepairProgress))]
 internal partial class SdoJsonContext : JsonSerializerContext
 {
 }
@@ -381,6 +384,26 @@ public static class SdoExports
         return result;
     });
 
+    /// <summary>
+    /// V3 按清单修复：校验 → mismatch 文件签名下载 → MD5 校验 → 原子替换。
+    /// 阻塞式（耗时 = mismatch 总字节数 / CDN 速度）；进度用 tryGameRepairProgress 轮询。
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryGameRepairFiles")]
+    public static nint TryGameRepairFiles(nint gamePath) => Run(() =>
+    {
+        var path = Marshal.PtrToStringUTF8(gamePath) ?? string.Empty;
+        var gamePathDir = new DirectoryInfo(path);
+        if (!gamePathDir.Exists)
+            return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
+
+        var result = SdoV3Services.RepairFilesAsync(gamePathDir).GetAwaiter().GetResult();
+        return result;
+    });
+
+    /// <summary>修复进度轮询：{"Done":n,"Total":n}（字节）</summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryGameRepairProgress")]
+    public static nint TryGameRepairProgress() => Run(() => new SdoRepairProgress(Volatile.Read(ref SdoV3Services.RepairDoneBytes), Volatile.Read(ref SdoV3Services.RepairTotalBytes)));
+
     [UnmanagedCallersOnly(EntryPoint = "tryGameApplyPatch")]
     public static nint TryGameApplyPatch(nint gamePath) =>
         NotImplemented(nameof(TryGameApplyPatch), "ZiPatch 四补丁移植中（P5，§9.1）");
@@ -442,6 +465,8 @@ public static class SdoExports
             SdoCancelResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoCancelResult),
             SdoStartGameResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoStartGameResult),
             SdoIntegrityResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoIntegrityResult),
+            SdoRepairResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoRepairResult),
+            SdoRepairProgress r    => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoRepairProgress),
             _                      => throw new InvalidOperationException($"Unknown result type {result.GetType().Name}")
         };
         return MarshalUtf8.StringToHGlobal(json);
