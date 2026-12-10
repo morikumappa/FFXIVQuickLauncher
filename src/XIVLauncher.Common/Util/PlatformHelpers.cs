@@ -45,13 +45,15 @@ public static class PlatformHelpers
     /// <summary>
     /// CN（ottercorp CN 同款）：解 7z 格式的卫月组件包（SharpCompress 纯托管，BCJ2 支持）。
     /// 上游 ZipFile 只认 zip，对 aonyx 的 latest.….7z 必报 "End of Central Directory record could not be found"。
+    /// 用 SevenZipArchive.Open 静态引用而非 ArchiveFactory.Open（后者按格式反射探测，NativeAOT 裁剪后
+    /// MissingMethodException，2026-12-11 真机实测）；本路径只处理 aonyx 的 7z，无需多格式探测。
     /// </summary>
     public static void Un7za(string path, string output)
     {
         Log.Information("[DUPDATE] Extracting 7z dalamud fastly.");
         Directory.CreateDirectory(output);
 
-        using (var archive = SharpCompress.Archives.ArchiveFactory.Open(path))
+        using (var archive = SharpCompress.Archives.SevenZip.SevenZipArchive.Open(path))
         using (var reader = archive.ExtractAllEntries())
         {
             while (reader.MoveToNextEntry())

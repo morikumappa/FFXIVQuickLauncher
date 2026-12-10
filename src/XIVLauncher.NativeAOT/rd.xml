@@ -7,5 +7,7 @@
         <Assembly Name="XIVLauncher.Common" >
             <Type Name="XIVLauncher.Common.Encryption.LegacyBlowfish"  />
         </Assembly>
+        <!-- CN：SharpCompress 解 7z 卫月包；ArchiveFactory/SevenZip 内部有格式探测反射，全保留兜底（NativeAOT 裁剪会 MissingMethodException） -->
+        <Assembly Name="SharpCompress" Preserve="all" />
 	</Application>
 </Directives>
