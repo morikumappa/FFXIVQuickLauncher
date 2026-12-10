@@ -49,6 +49,8 @@
         <PackageReference Include="Serilog.Sinks.Debug" Version="3.0.0" />
         <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
         <PackageReference Include="SharedMemory" Version="2.3.2" />
+        <!-- CN：aonyx 的卫月组件包是 7z（BCJ2），上游 ZipFile 只解 zip，用 SharpCompress 解（ottercorp CN 同款方案） -->
+        <PackageReference Include="SharpCompress" Version="0.41.1" />
         <PackageReference Include="System.Memory" Version="4.6.0" />
         <PackageReference Include="System.Security.Principal.Windows" Version="5.0.0" />
         <PackageReference Include="System.Text.Json" Version="9.0.2" />

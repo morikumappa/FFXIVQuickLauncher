@@ -464,7 +464,16 @@ namespace XIVLauncher.Common.Dalamud
                 File.Delete(downloadPath);
 
             await this.DownloadFile(version.DownloadUrl, downloadPath, this.defaultTimeout).ConfigureAwait(false);
-            ZipFile.ExtractToDirectory(downloadPath, addonPath.FullName);
+
+            // CN：aonyx 的卫月组件包是 7z（zip 解包必报 EOCD not found），按 URL 后缀分流（ottercorp CN 同款）
+            if (version.DownloadUrl.EndsWith(".7z"))
+            {
+                PlatformHelpers.Un7za(downloadPath, addonPath.FullName);
+            }
+            else
+            {
+                ZipFile.ExtractToDirectory(downloadPath, addonPath.FullName);
+            }
 
             File.Delete(downloadPath);
 

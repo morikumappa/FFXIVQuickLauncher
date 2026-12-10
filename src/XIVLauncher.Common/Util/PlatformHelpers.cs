@@ -5,6 +5,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using Serilog;
+using SharpCompress.Readers;
 
 namespace XIVLauncher.Common.Util;
 
@@ -38,6 +40,28 @@ public static class PlatformHelpers
             dir.Delete(true);
             dir.Create();
         }
+    }
+
+    /// <summary>
+    /// CN（ottercorp CN 同款）：解 7z 格式的卫月组件包（SharpCompress 纯托管，BCJ2 支持）。
+    /// 上游 ZipFile 只认 zip，对 aonyx 的 latest.….7z 必报 "End of Central Directory record could not be found"。
+    /// </summary>
+    public static void Un7za(string path, string output)
+    {
+        Log.Information("[DUPDATE] Extracting 7z dalamud fastly.");
+        Directory.CreateDirectory(output);
+
+        using (var archive = SharpCompress.Archives.ArchiveFactory.Open(path))
+        using (var reader = archive.ExtractAllEntries())
+        {
+            while (reader.MoveToNextEntry())
+            {
+                if (!reader.Entry.IsDirectory)
+                    reader.WriteEntryToDirectory(output, new SharpCompress.Common.ExtractionOptions() { ExtractFullPath = true, Overwrite = true });
+            }
+        }
+
+        Log.Information("[DUPDATE] Extracting finished.");
     }
 
     public static void CopyFilesRecursively(DirectoryInfo source, DirectoryInfo target)
