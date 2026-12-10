@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -46,7 +47,10 @@ namespace XIVLauncher.Common.Dalamud
             this.troubleshootingData = troubleshootingData;
         }
 
-        public const string REMOTE_BASE = "https://kamori.goats.dev/Dalamud/Release/VersionInfo?appId=xom&track=";
+        // CN（P3 §7.1/§1.3）：卫月源切 ottercorp aonyx（SupportedGameVer 与国服客户端一致，2026-12-11 实测 200）。
+        // 注意 aonyx 不接受 goatcorp 的 bucket 灰度参数（带 &bucket= 会被 301 到无参 URL），调用处不得追加。
+        public const string REMOTE_BASE_ROOT = "https://aonyx.ffxiv.wang";
+        public const string REMOTE_BASE = REMOTE_BASE_ROOT + "/Dalamud/Release/VersionInfo?appId=xom&track=";
 
         public DalamudInstallState HoldForUpdate(DirectoryInfo gamePath)
         {
@@ -74,7 +78,22 @@ namespace XIVLauncher.Common.Dalamud
             {
                 this.updater.SetOverlayProgress(IDalamudLoadingOverlay.DalamudUpdateStep.Unavailable);
                 this.updater.ShowOverlay();
-                Log.Error("[HOOKS] ReCheckVersion fail");
+
+                // CN（§7.2）：版本比对失败必须留下可排查的日志（Soil 6.8.1 只打了 "ReCheckVersion fail"，无从归因）
+                var localGameVer = Repository.Ffxiv.GetVer(gamePath);
+                string supportedGameVer = "";
+                try
+                {
+                    var versionJson = new FileInfo(Path.Combine(this.updater.Runner.DirectoryName!, "version.json"));
+                    if (versionJson.Exists)
+                        supportedGameVer = DalamudVersionInfo.Load(versionJson).SupportedGameVer ?? "";
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "[HOOKS] ReCheckVersion: could not read installed version.json");
+                }
+
+                Log.Error("[HOOKS] ReCheckVersion fail: game={0}, dalamud supports={1}", localGameVer, supportedGameVer);
 
                 return DalamudInstallState.OutOfDate;
             }

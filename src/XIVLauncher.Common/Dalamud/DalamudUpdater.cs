@@ -190,7 +190,8 @@ namespace XIVLauncher.Common.Dalamud
                 NoCache = true,
             };
 
-            var versionInfoJsonRelease = await client.GetStringAsync(DalamudLauncher.REMOTE_BASE + $"release&bucket={this.RolloutBucket}").ConfigureAwait(false);
+            // CN（P3 §7.1）：aonyx 不带 goatcorp 的 bucket 灰度参数（带上会被 301 到无参 URL），track=release 即可
+            var versionInfoJsonRelease = await client.GetStringAsync(DalamudLauncher.REMOTE_BASE + "release").ConfigureAwait(false);
 
             DalamudVersionInfo versionInfoRelease = JsonSerializer.Deserialize(versionInfoJsonRelease, DalamudJsonContext.Default.DalamudVersionInfo);
 
@@ -509,8 +510,10 @@ namespace XIVLauncher.Common.Dalamud
 
                 try
                 {
+                    // CN（P3 §7.3-3）：运行时源跟 aonyx——kamori 对 10.0.1 已返回 400 "Invalid version"（国际服 runtime 已升 10.0.14），
+                    // 而 ottercorp 的国服卫月正是 10.0.1，只能从 aonyx 取（2026-12-11 实测 206 zip 可下载）
                     using var client = new HttpClient();
-                    runtimeHashes = await client.GetStringAsync($"https://kamori.goats.dev/Dalamud/Release/Runtime/Hashes/{version}").ConfigureAwait(false);
+                    runtimeHashes = await client.GetStringAsync($"{DalamudLauncher.REMOTE_BASE_ROOT}/Dalamud/Release/Runtime/Hashes/{version}").ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -544,8 +547,9 @@ namespace XIVLauncher.Common.Dalamud
             // Wait for it to be gone, thanks Windows
             Thread.Sleep(1000);
 
-            var dotnetUrl = $"https://kamori.goats.dev/Dalamud/Release/Runtime/DotNet/{version}";
-            var desktopUrl = $"https://kamori.goats.dev/Dalamud/Release/Runtime/WindowsDesktop/{version}";
+            // CN（P3 §7.3-3）：运行时源跟 aonyx（同上，kamori 已无 10.0.1），路径结构与 goatcorp 同构
+            var dotnetUrl = $"{DalamudLauncher.REMOTE_BASE_ROOT}/Dalamud/Release/Runtime/DotNet/{version}";
+            var desktopUrl = $"{DalamudLauncher.REMOTE_BASE_ROOT}/Dalamud/Release/Runtime/WindowsDesktop/{version}";
 
             var downloadPath = PlatformHelpers.GetTempFileName();
 

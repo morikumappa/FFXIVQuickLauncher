@@ -5,6 +5,8 @@ using System.Text.Json.Serialization;
 using MarshalUTF8Extensions;
 using Serilog;
 using XIVLauncher.Common;
+using XIVLauncher.Common.Dalamud;
+using XIVLauncher.Common.Unix;
 using XIVLauncher.Accounts.DeviceProfiles;
 using XIVLauncher.Core;
 using XIVLauncher.Game;
@@ -39,6 +41,7 @@ namespace XIVLauncher.NativeAOT;
 [JsonSerializable(typeof(SdoV3PackageInfo[]))]
 [JsonSerializable(typeof(SdoV3UpdateResult))]
 [JsonSerializable(typeof(SdoV3UpdateProgress))]
+[JsonSerializable(typeof(SdoExports.SdoDalamudStatusResult))]
 internal partial class SdoJsonContext : JsonSerializerContext
 {
 }
@@ -68,6 +71,9 @@ public static class SdoExports
 
     /// <summary>启动游戏返回：wine 侧进程 PID（0 = 未知，如游戏窗口等待已越过）</summary>
     public record SdoStartGameResult(int Pid);
+
+    /// <summary>卫月状态（P3 §7.3-4 UI 五项之三）：当前版本/目标版本/兼容性</summary>
+    public record SdoDalamudStatusResult(string State, string CurrentVersion, string TargetVersion, string SupportedGameVer, string GameVer, bool Compatible);
 
     // ---------- 已实现 ----------
 
@@ -286,8 +292,11 @@ public static class SdoExports
     /// P4 启动链（§8/§5.2）：登录会话（sndaId/tgt/guid）→ GetSessionIDAsync 实时换一次性
     /// session ticket → GameServerEndpoint 取第一条记录 → GameLauncher 拼明文参数
     /// （-AppID/Dev.*/Dev.TestSID/XL.SndaId，-AreaID 经 additionalArguments 注入保留）
-    /// → CompatibilityTools.RunInPrefix 由 wine 启动 game/ffxiv_dx11.exe。
+    /// → wine 启动 game/ffxiv_dx11.exe。
     /// 参数走明文（§11.0.1：launcher.ini 的 IsEncryptArgs=true 但游戏命令行实为明文）。
+    /// P3 卫月（§7）：设置里的注入开关经 loadConfig 传入（DalamudLoadMethod，关闭时为 ACLonly）——
+    /// 开启时改走 DalamudLauncher.Run（Dalamud.Injector.exe 以 EntryPoint 模式在 prefix 内拉起游戏，
+    /// 现役 Core 1.63 同款链路，§11.0.1 实录），注入前 HoldForUpdate 确保卫月就绪且版本匹配。
     /// </summary>
     [UnmanagedCallersOnly(EntryPoint = "trySdoStartGame")]
     public static nint TrySdoStartGame(nint loginResultJson) => Run(() =>
@@ -311,16 +320,41 @@ public static class SdoExports
 
         var endpoint = GameServerEndpoint.ResolveAsync().GetAwaiter().GetResult();
 
+        var loadMethod = Program.Config!.DalamudLoadMethod.GetValueOrDefault(DalamudLoadMethod.ACLonly);
+        var useDalamud = loadMethod != DalamudLoadMethod.ACLonly;
+
         var launcher = new GameLauncher();
         var process = launcher.LaunchGame
         (
-            request => Program.CompatibilityTools!.RunInPrefix
-            (
-                $"\"{request.EXEPath}\" {request.Arguments}",
-                request.WorkingDirectory,
-                request.Environment,
-                writeLog: true
-            ),
+            request =>
+            {
+                if (!useDalamud)
+                {
+                    return Program.CompatibilityTools!.RunInPrefix
+                    (
+                        $"\"{request.EXEPath}\" {request.Arguments}",
+                        request.WorkingDirectory,
+                        request.Environment,
+                        writeLog: true
+                    );
+                }
+
+                // P3 卫月注入（§7.3-1/2）：注入器自己以 wine 拉起 ffxiv_dx11.exe；
+                // DXMT 等 wine 环境变量经进程环境继承，DALAMUD_RUNTIME/DOTNET_ROOT 由 UnixDalamudRunner 注入
+                var dalamudLauncher = BuildDalamudLauncher();
+
+                // §7.2：版本不匹配给明确提示，绝不静默启动
+                var installState = dalamudLauncher.HoldForUpdate(gamePath);
+                if (installState == DalamudLauncher.DalamudInstallState.OutOfDate)
+                {
+                    var gameVer = XIVLauncher.Common.Repository.Ffxiv.GetVer(gamePath);
+                    var targetVer = Program.DalamudUpdater?.ResolvedBranch?.SupportedGameVer ?? "未知";
+                    throw new Exception($"卫月支持的客户端版本（{targetVer}）与当前游戏版本（{gameVer}）不一致，暂不注入。请等待 ottercorp 更新卫月后再开启。");
+                }
+
+                Log.Information("SDO start: Dalamud injection via {Method}", loadMethod);
+                return dalamudLauncher.Run(new FileInfo(request.EXEPath), request.Arguments, request.Environment);
+            },
             sessionId,
             login.SndaId,
             endpoint,
@@ -334,6 +368,85 @@ public static class SdoExports
         Log.Information("SDO start: game launched, pid={Pid}", process?.ProcessID ?? 0);
         return new SdoStartGameResult(process?.ProcessID ?? 0);
     });
+
+    /// <summary>
+    /// 卫月启动器（P3）：与 LaunchServices.StartGameAndAddon 同构，差异仅语言——
+    /// 国服固定传 ChineseSimplified=4（ottercorp Dalamud 的 ClientLanguage 扩展枚举；本仓库 Common 枚举无此值，AOT 下按数值直传）。
+    /// </summary>
+    private static DalamudLauncher BuildDalamudLauncher() =>
+        new
+        (
+            new UnixDalamudRunner(Program.CompatibilityTools!, Program.DotnetRuntime),
+            Program.DalamudUpdater!,
+            Program.Config!.DalamudLoadMethod.GetValueOrDefault(DalamudLoadMethod.DllInject),
+            Program.Config.GamePath,
+            Program.Storage!.Root,
+            Program.Storage.GetFolder("logs"),
+            (ClientLanguage)4,
+            Program.Config.DalamudLoadDelay,
+            fakeLogin: false,
+            noPlugin: false,
+            noThirdPlugin: false,
+            Troubleshooting.GetTroubleshootingJson()
+        );
+
+    /// <summary>
+    /// 卫月状态（P3 §7.3-4）：当前已装版本（dalamud/Hooks/*/version.json 最新一份）、目标版本（aonyx VersionInfo）、
+    /// 兼容性（SupportedGameVer == game/ffxivgame.ver）。供设置页展示，不做插件市场。
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryDalamudStatus")]
+    public static nint TryDalamudStatus() => Run(() =>
+    {
+        var updater = Program.DalamudUpdater;
+        var gamePath = Program.Config?.GamePath;
+        var gameVer = gamePath is { Exists: true } ? XIVLauncher.Common.Repository.Ffxiv.GetVer(gamePath) : string.Empty;
+
+        var target = updater?.ResolvedBranch;
+        var supportedGameVer = target?.SupportedGameVer ?? string.Empty;
+        var compatible = !string.IsNullOrEmpty(supportedGameVer)
+                         && !string.IsNullOrEmpty(gameVer)
+                         && supportedGameVer == gameVer;
+
+        return new SdoDalamudStatusResult
+        (
+            State:            updater?.State.ToString() ?? "Unknown",
+            CurrentVersion:   GetInstalledDalamudVersion(),
+            TargetVersion:    target?.AssemblyVersion ?? string.Empty,
+            SupportedGameVer: supportedGameVer,
+            GameVer:          gameVer,
+            Compatible:       compatible
+        );
+    });
+
+    /// <summary>已安装卫月版本：dalamud/Hooks/&lt;版本&gt;/version.json 里最新写入的一份</summary>
+    private static string GetInstalledDalamudVersion()
+    {
+        try
+        {
+            var hooks = new DirectoryInfo(Path.Combine(Program.Storage!.GetFolder("dalamud").FullName, "Hooks"));
+            if (!hooks.Exists)
+                return string.Empty;
+
+            FileInfo? newest = null;
+            var newestTime = DateTime.MinValue;
+            foreach (var dir in hooks.GetDirectories())
+            {
+                var versionJson = new FileInfo(Path.Combine(dir.FullName, "version.json"));
+                if (versionJson.Exists && versionJson.LastWriteTimeUtc > newestTime)
+                {
+                    newestTime = versionJson.LastWriteTimeUtc;
+                    newest = versionJson;
+                }
+            }
+
+            return newest == null ? string.Empty : (DalamudVersionInfo.Load(newest).AssemblyVersion ?? string.Empty);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "[CN] Could not read installed Dalamud version");
+            return string.Empty;
+        }
+    }
 
     // ---------- 内部 ----------
 
@@ -513,6 +626,7 @@ public static class SdoExports
             SdoV3PlanResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoV3PlanResult),
             SdoV3UpdateResult r    => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoV3UpdateResult),
             SdoV3UpdateProgress r  => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoV3UpdateProgress),
+            SdoDalamudStatusResult r => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoDalamudStatusResult),
             _                      => throw new InvalidOperationException($"Unknown result type {result.GetType().Name}")
         };
         return MarshalUtf8.StringToHGlobal(json);
