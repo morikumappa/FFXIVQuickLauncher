@@ -3,9 +3,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
 #include <wchar.h>
 #include <windows.h>
 #include <bcrypt.h>
+#else
+/* CN mac POSIX 移植（2026-12-10）：fd 文件 I/O + CommonCrypto MD5 + pthread/静态 once */
+#include <fcntl.h>
+#include <unistd.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <pthread.h>
+#include <CommonCrypto/CommonDigest.h>
+
+typedef int HANDLE;
+#define INVALID_HANDLE_VALUE (-1)
+#define CloseHandle(h) close((int)(h))
+#define wchar_t char
+#define _wcsicmp strcasecmp
+#endif
 
 #define XD3_MAIN 1
 #define main xdelta3_embedded_main
@@ -33,7 +50,11 @@ typedef struct {
 
 typedef void (*xdelta_progress_callback)(uint64_t processed, uint64_t total, void* user_data);
 
+#ifdef _WIN32
 static __declspec(thread) char xdelta_bridge_last_error_buffer[256];
+#else
+static __thread char xdelta_bridge_last_error_buffer[256];
+#endif
 
 typedef struct {
     HANDLE handle;
@@ -43,11 +64,18 @@ typedef struct {
     int cached_valid;
 } xdelta_bridge_source_context;
 
+#ifdef _WIN32
 typedef struct {
     BCRYPT_ALG_HANDLE alg;
     BCRYPT_HASH_HANDLE hash;
     PUCHAR object;
 } xdelta_bridge_md5;
+#else
+typedef struct {
+    CC_MD5_CTX ctx;
+    int active;
+} xdelta_bridge_md5;
+#endif
 
 typedef struct {
     uint8_t type1;
@@ -85,7 +113,11 @@ typedef struct {
 #define XDELTA_RESULT_CHECKSUM (-2)
 
 static xdelta_bridge_instruction xdelta_bridge_code_table[256];
+#ifdef _WIN32
 static INIT_ONCE xdelta_bridge_code_table_once = INIT_ONCE_STATIC_INIT;
+#else
+static pthread_once_t xdelta_bridge_code_table_once = PTHREAD_ONCE_INIT;
+#endif
 
 static int xdelta_bridge_getblk(xd3_stream* stream, xd3_source* source, xoff_t blkno);
 
@@ -96,17 +128,22 @@ static void set_last_error_message(const char* message)
         return;
     }
 
-    strncpy_s(xdelta_bridge_last_error_buffer, sizeof(xdelta_bridge_last_error_buffer), message, _TRUNCATE);
+    snprintf(xdelta_bridge_last_error_buffer, sizeof(xdelta_bridge_last_error_buffer), "%s", message);
 }
 
 static wchar_t* utf8_to_wide(const char* value)
 {
-    int length;
-    wchar_t* wide;
-
     if (value == NULL) {
         return NULL;
     }
+
+#ifndef _WIN32
+    return strdup(value);
+#else
+    int length;
+    wchar_t* wide;
+
+    {
 
     length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value, -1, NULL, 0);
     if (length <= 0) {
@@ -124,10 +161,12 @@ static wchar_t* utf8_to_wide(const char* value)
     }
 
     return wide;
+#endif
 }
 
 static int get_file_size64(HANDLE handle, xoff_t* size)
 {
+#ifdef _WIN32
     LARGE_INTEGER file_size;
 
     if (!GetFileSizeEx(handle, &file_size) || file_size.QuadPart < 0) {
@@ -136,6 +175,16 @@ static int get_file_size64(HANDLE handle, xoff_t* size)
 
     *size = (xoff_t)file_size.QuadPart;
     return 0;
+#else
+    struct stat st;
+
+    if (fstat(handle, &st) != 0 || st.st_size < 0) {
+        return EIO;
+    }
+
+    *size = (xoff_t)st.st_size;
+    return 0;
+#endif
 }
 
 static int write_all(HANDLE handle, const uint8_t* data, size_t size)
@@ -143,6 +192,17 @@ static int write_all(HANDLE handle, const uint8_t* data, size_t size)
     size_t written_total = 0;
 
     while (written_total < size) {
+        ssize_t written;
+
+#ifndef _WIN32
+        written = write(handle, data + written_total, size - written_total);
+        if (written <= 0) {
+            if (written < 0 && errno == EINTR) {
+                continue;
+            }
+            return EIO;
+        }
+#else
         DWORD chunk = (DWORD)xd3_min(size - written_total, (size_t)0x40000000U);
         DWORD written = 0;
 
@@ -153,8 +213,9 @@ static int write_all(HANDLE handle, const uint8_t* data, size_t size)
         if (written == 0) {
             return EIO;
         }
+#endif
 
-        written_total += written;
+        written_total += (size_t)written;
     }
 
     return 0;
@@ -162,12 +223,29 @@ static int write_all(HANDLE handle, const uint8_t* data, size_t size)
 
 static int read_at(HANDLE handle, xoff_t offset, uint8_t* data, size_t size)
 {
-    LARGE_INTEGER position;
     size_t read_total = 0;
 
     if (size == 0) {
         return 0;
     }
+
+#ifndef _WIN32
+    while (read_total < size) {
+        ssize_t read = pread(handle, data + read_total, size - read_total, (off_t)(offset + read_total));
+
+        if (read <= 0) {
+            if (read < 0 && errno == EINTR) {
+                continue;
+            }
+            return EIO;
+        }
+
+        read_total += (size_t)read;
+    }
+
+    return 0;
+#else
+    LARGE_INTEGER position;
 
     position.QuadPart = (LONGLONG)offset;
 
@@ -191,10 +269,12 @@ static int read_at(HANDLE handle, xoff_t offset, uint8_t* data, size_t size)
     }
 
     return 0;
+#endif
 }
 
 static int seek_end_of_file(HANDLE handle, xoff_t size)
 {
+#ifdef _WIN32
     LARGE_INTEGER position;
 
     position.QuadPart = (LONGLONG)size;
@@ -204,10 +284,18 @@ static int seek_end_of_file(HANDLE handle, xoff_t size)
     }
 
     return SetEndOfFile(handle) ? 0 : EIO;
+#else
+    if (lseek(handle, (off_t)size, SEEK_SET) == (off_t)-1) {
+        return EIO;
+    }
+
+    return ftruncate(handle, (off_t)size) == 0 ? 0 : EIO;
+#endif
 }
 
 static void xdelta_bridge_md5_end(xdelta_bridge_md5* ctx)
 {
+#ifdef _WIN32
     if (ctx->hash != NULL) {
         BCryptDestroyHash(ctx->hash);
         ctx->hash = NULL;
@@ -222,10 +310,14 @@ static void xdelta_bridge_md5_end(xdelta_bridge_md5* ctx)
         BCryptCloseAlgorithmProvider(ctx->alg, 0);
         ctx->alg = NULL;
     }
+#else
+    ctx->active = 0;
+#endif
 }
 
 static int xdelta_bridge_md5_begin(xdelta_bridge_md5* ctx)
 {
+#ifdef _WIN32
     DWORD object_length = 0;
     DWORD written = 0;
 
@@ -253,6 +345,12 @@ static int xdelta_bridge_md5_begin(xdelta_bridge_md5* ctx)
 fail:
     xdelta_bridge_md5_end(ctx);
     return EIO;
+#else
+    memset(ctx, 0, sizeof(*ctx));
+    CC_MD5_Init(&ctx->ctx);
+    ctx->active = 1;
+    return 0;
+#endif
 }
 
 static int xdelta_bridge_md5_update(xdelta_bridge_md5* ctx, const uint8_t* data, size_t size)
@@ -261,12 +359,24 @@ static int xdelta_bridge_md5_update(xdelta_bridge_md5* ctx, const uint8_t* data,
         return 0;
     }
 
+#ifdef _WIN32
     return BCryptHashData(ctx->hash, (PUCHAR)data, (ULONG)size, 0) == 0 ? 0 : EIO;
+#else
+    CC_MD5_Update(&ctx->ctx, data, (CC_LONG)size);
+    return 0;
+#endif
 }
 
 static int xdelta_bridge_md5_finish(xdelta_bridge_md5* ctx, uint8_t* digest_out)
 {
-    int ret = BCryptFinishHash(ctx->hash, digest_out, XDELTA_BRIDGE_MD5_SIZE, 0) == 0 ? 0 : EIO;
+    int ret;
+
+#ifdef _WIN32
+    ret = BCryptFinishHash(ctx->hash, digest_out, XDELTA_BRIDGE_MD5_SIZE, 0) == 0 ? 0 : EIO;
+#else
+    CC_MD5_Final(digest_out, &ctx->ctx);
+    ret = 0;
+#endif
 
     xdelta_bridge_md5_end(ctx);
     return ret;
@@ -340,6 +450,7 @@ static void build_code_table(void)
     }
 }
 
+#ifdef _WIN32
 static BOOL CALLBACK init_code_table_once(PINIT_ONCE once, PVOID parameter, PVOID* context)
 {
     (void)once;
@@ -349,10 +460,20 @@ static BOOL CALLBACK init_code_table_once(PINIT_ONCE once, PVOID parameter, PVOI
     build_code_table();
     return TRUE;
 }
+#else
+static void init_code_table_once(void)
+{
+    build_code_table();
+}
+#endif
 
 static const xdelta_bridge_instruction* get_code_table(void)
 {
+#ifdef _WIN32
     InitOnceExecuteOnce(&xdelta_bridge_code_table_once, init_code_table_once, NULL, NULL);
+#else
+    pthread_once(&xdelta_bridge_code_table_once, init_code_table_once);
+#endif
     return xdelta_bridge_code_table;
 }
 
@@ -927,6 +1048,11 @@ static int apply_changes(HANDLE handle, xoff_t final_size, const xdelta_bridge_c
 
     for (index = 0; index < changes->count; index++) {
         const xdelta_bridge_change* change = &changes->items[index];
+#ifndef _WIN32
+        if (lseek(handle, (off_t)change->offset, SEEK_SET) == (off_t)-1) {
+            return EIO;
+        }
+#else
         LARGE_INTEGER position;
 
         position.QuadPart = (LONGLONG)change->offset;
@@ -934,6 +1060,7 @@ static int apply_changes(HANDLE handle, xoff_t final_size, const xdelta_bridge_c
         if (!SetFilePointerEx(handle, position, NULL, FILE_BEGIN)) {
             return EIO;
         }
+#endif
 
         if (write_all(handle, change->data, change->length) != 0) {
             return EIO;
@@ -1220,6 +1347,7 @@ int xdelta_apply_patch_utf8
 
         memset(&changes, 0, sizeof(changes));
 
+#ifdef _WIN32
         source_handle = CreateFileW
         (
             source_path_wide,
@@ -1230,6 +1358,9 @@ int xdelta_apply_patch_utf8
             FILE_ATTRIBUTE_NORMAL,
             NULL
         );
+#else
+        source_handle = open(source_path_wide, O_RDWR);
+#endif
 
         if (source_handle != INVALID_HANDLE_VALUE &&
             get_file_size64(source_handle, &source_size) == 0 &&
@@ -1277,7 +1408,11 @@ int xdelta_apply_patch_utf8
         memset(&source_context, 0, sizeof(source_context));
 
         if (source_path_wide != NULL) {
+#ifdef _WIN32
             source_handle = CreateFileW(source_path_wide, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
+#else
+            source_handle = open(source_path_wide, O_RDONLY);
+#endif
 
             if (source_handle != INVALID_HANDLE_VALUE) {
                 if (get_file_size64(source_handle, &source_size) != 0) {
@@ -1296,7 +1431,11 @@ int xdelta_apply_patch_utf8
             goto done;
         }
 
+#ifdef _WIN32
         target_handle = CreateFileW(temp_path_wide, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+#else
+        target_handle = open(temp_path_wide, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+#endif
 
         if (target_handle == INVALID_HANDLE_VALUE) {
             free(source_context.block);
@@ -1305,11 +1444,15 @@ int xdelta_apply_patch_utf8
         }
 
         if (expected_size > 0) {
+#ifdef _WIN32
             FILE_ALLOCATION_INFO allocation;
 
             allocation.AllocationSize.QuadPart = expected_size;
 
             if (!SetFileInformationByHandle(target_handle, FileAllocationInfo, &allocation, sizeof(allocation))) {
+#else
+            if (ftruncate(target_handle, (off_t)expected_size) != 0) {
+#endif
                 free(source_context.block);
                 result = EIO;
                 goto done;
@@ -1401,7 +1544,7 @@ int xdelta_decode_file_with_delta_memory(const char* source_path, const uint8_t*
         return EINVAL;
     }
 
-    strcpy_s(temp_path, sizeof(temp_path), target_path);
+    snprintf(temp_path, sizeof(temp_path), "%s", target_path);
 
     return xdelta_apply_patch_utf8
     (

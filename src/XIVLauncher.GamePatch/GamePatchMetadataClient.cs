@@ -12,7 +12,8 @@ public sealed class GamePatchMetadataClient : IDisposable
 {
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        TypeInfoResolver = PatchJsonContext.Default
     };
 
     private readonly HttpClient client = new();

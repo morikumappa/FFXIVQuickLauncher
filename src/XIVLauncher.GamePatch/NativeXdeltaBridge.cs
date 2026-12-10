@@ -276,7 +276,9 @@ internal sealed class NativeXdeltaBridge : IDisposable
 
     #region Constants
 
-    private const string LIBRARY_FILE_NAME        = "xivlauncher_xdelta_shim.dll";
+    // CN mac：库文件名按平台选择（Windows=.dll，macOS=lib*.dylib），其余平台走 dylib 命名
+    private static readonly string LIBRARY_FILE_NAME =
+        OperatingSystem.IsWindows() ? "xivlauncher_xdelta_shim.dll" : "libxivlauncher_xdelta_shim.dylib";
     private const string TEMP_EXTENSION           = ".tmp";
     private const long   FREE_SPACE_RESERVE_BYTES = 64L * 1024 * 1024;
     private const double PROGRESS_EPSILON         = 0.001;

@@ -22,7 +22,8 @@ public sealed class GamePatchInstaller : IDisposable
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         NumberHandling              = JsonNumberHandling.AllowReadingFromString,
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        TypeInfoResolver            = PatchJsonContext.Default
     };
 
     private readonly HttpClient client = new()
@@ -669,7 +670,10 @@ public sealed class GamePatchInstaller : IDisposable
     {
         var urls           = new List<Uri>();
         var seen           = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var hasAbsoluteURL = Uri.TryCreate(relativeURL, UriKind.Absolute, out var absoluteURL);
+        // CN mac（2026-12-10）：Unix 路径（"/0.0.0.31-..."）在 mac 上会被 TryCreate 判成 file:// URI，
+        // 导致 HttpClient NotSupportedException——只认 http/https 才算绝对 URL
+        var hasAbsoluteURL = Uri.TryCreate(relativeURL, UriKind.Absolute, out var absoluteURL) &&
+                             (absoluteURL.Scheme == Uri.UriSchemeHttp || absoluteURL.Scheme == Uri.UriSchemeHttps);
 
         foreach (var baseURL in baseURLs)
         {
@@ -887,7 +891,9 @@ public sealed class GamePatchInstaller : IDisposable
         public int  RebuildFileCount;
         public int  ReusedPackageFileCount;
 
-        public SemaphoreSlim LargeFileGate { get; } = new(1, 1);
+        // CN mac（2026-12-10）：大文件闸门原为 (1,1) 串行——43GB 回退下载被 6 个 10GB 级 dat0 排队拖慢。
+        // 实测修复式 4 并发写外置盘 40MB/s 无压力，放开到 4。
+        public SemaphoreSlim LargeFileGate { get; } = new(4, 4);
 
         public void BeginPackage
         (
