@@ -37,8 +37,24 @@ public class HttpClientDownloadWithProgress : IDisposable
 
         var totalBytes = response.Content.Headers.ContentLength;
 
-        using var contentStream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+        using var contentStream = await this.GetDecompressedStream(response).ConfigureAwait(false);
         await this.ProcessContentStream(totalBytes, contentStream).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// CN：aonyx 的 CDN（OtterCloud）会把 gzip 变体缓存后吐给不带 Accept-Encoding 的客户端
+    /// （x-cache 命中时，2026-12-11 实测 content-encoding: gzip + 1f8b body）——裸 HttpClient 不自动解压，
+    /// 写下的文件不是合法 zip，ZipFile 报 "End of Central Directory record could not be found"。
+    /// 声明 gzip 编码时解一层压缩，正常明文响应零影响。
+    /// </summary>
+    private async Task<Stream> GetDecompressedStream(HttpResponseMessage response)
+    {
+        var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+
+        if (response.Content.Headers.ContentEncoding.Contains("gzip"))
+            return new System.IO.Compression.GZipStream(stream, System.IO.Compression.CompressionMode.Decompress);
+
+        return stream;
     }
 
     private async Task ProcessContentStream(long? totalDownloadSize, Stream contentStream)
