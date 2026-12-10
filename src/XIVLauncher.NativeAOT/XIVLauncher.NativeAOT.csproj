@@ -27,6 +27,7 @@
     <!-- CN fork：AtmoOmen 登录内核（submodule XIVLauncher-CN/source，branch cn-de-windows）。
          ProjectReference 会传递带入 Accounts/ArgReader/Core/Game，去 Windows 化已在 cn-de-windows 完成 -->
     <ProjectReference Include="..\..\..\..\XIVLauncher-CN\source\src\XIVLauncher.Login\XIVLauncher.Login.csproj" />
+    <ProjectReference Include="..\..\..\..\XIVLauncher-CN\source\src\XIVLauncher.GamePatch\XIVLauncher.GamePatch.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Remove="Microsoft.DotNet.ILCompiler" />

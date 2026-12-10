@@ -35,6 +35,10 @@ namespace XIVLauncher.NativeAOT;
 [JsonSerializable(typeof(SdoRepairResult))]
 [JsonSerializable(typeof(SdoRepairFileResult[]))]
 [JsonSerializable(typeof(SdoRepairProgress))]
+[JsonSerializable(typeof(SdoV3PlanResult))]
+[JsonSerializable(typeof(SdoV3PackageInfo[]))]
+[JsonSerializable(typeof(SdoV3UpdateResult))]
+[JsonSerializable(typeof(SdoV3UpdateProgress))]
 internal partial class SdoJsonContext : JsonSerializerContext
 {
 }
@@ -404,6 +408,45 @@ public static class SdoExports
     [UnmanagedCallersOnly(EntryPoint = "tryGameRepairProgress")]
     public static nint TryGameRepairProgress() => Run(() => new SdoRepairProgress(Volatile.Read(ref SdoV3Services.RepairDoneBytes), Volatile.Read(ref SdoV3Services.RepairTotalBytes)));
 
+    /// <summary>V3 版本检查（AtmoOmen 架构）：读 ffxivgame.ver → ver2.dat 版本图 → 更新计划或 up-to-date</summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryGameV3CheckUpdate")]
+    public static nint TryGameV3CheckUpdate(nint gamePath) => Run(() =>
+    {
+        var path = Marshal.PtrToStringUTF8(gamePath) ?? string.Empty;
+        var gamePathDir = new DirectoryInfo(path);
+        if (!gamePathDir.Exists)
+            return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
+
+        var result = SdoV3Services.CheckV3UpdateAsync(gamePathDir).GetAwaiter().GetResult();
+        return result;
+    });
+
+    /// <summary>
+    /// V3 增量更新执行（AtmoOmen 架构）：版本图计划 → 增量 zip 下载 → vcdiff 应用。
+    /// 需要 app 内有 libxivlauncher_xdelta_shim.dylib。阻塞式，进度用 tryGameV3UpdateProgress 轮询。
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryGameV3Update")]
+    public static nint TryGameV3Update(nint gamePath) => Run(() =>
+    {
+        var path = Marshal.PtrToStringUTF8(gamePath) ?? string.Empty;
+        var gamePathDir = new DirectoryInfo(path);
+        if (!gamePathDir.Exists)
+            return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
+
+        var patchStore = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Library", "Application Support", "XIV on Mac", "patchstore");
+        var result = SdoV3Services.RunV3UpdateAsync(gamePathDir, patchStore).GetAwaiter().GetResult();
+        return result;
+    });
+
+    /// <summary>V3 增量更新进度轮询：{"Phase":…,"File":…,"Progress":n,"Total":n,"Speed":n}</summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryGameV3UpdateProgress")]
+    public static nint TryGameV3UpdateProgress() => Run(() => new SdoV3UpdateProgress(
+        SdoV3Services.V3Phase, SdoV3Services.V3File,
+        Volatile.Read(ref SdoV3Services.V3Progress), Volatile.Read(ref SdoV3Services.V3Total),
+        Volatile.Read(ref SdoV3Services.V3Speed)));
+
     [UnmanagedCallersOnly(EntryPoint = "tryGameApplyPatch")]
     public static nint TryGameApplyPatch(nint gamePath) =>
         NotImplemented(nameof(TryGameApplyPatch), "ZiPatch 四补丁移植中（P5，§9.1）");
@@ -467,6 +510,9 @@ public static class SdoExports
             SdoIntegrityResult r   => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoIntegrityResult),
             SdoRepairResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoRepairResult),
             SdoRepairProgress r    => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoRepairProgress),
+            SdoV3PlanResult r      => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoV3PlanResult),
+            SdoV3UpdateResult r    => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoV3UpdateResult),
+            SdoV3UpdateProgress r  => JsonSerializer.Serialize(r, SdoJsonContext.Default.SdoV3UpdateProgress),
             _                      => throw new InvalidOperationException($"Unknown result type {result.GetType().Name}")
         };
         return MarshalUtf8.StringToHGlobal(json);

@@ -21,6 +21,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Serilog;
 using XIVLauncher.Core.Constants;
+using XIVLauncher.GamePatch;
+using XIVLauncher.GamePatch.Update;
+using XIVLauncher.GamePatch.Update.Models;
+using XIVLauncher.Common;
+using XIVLauncher.Common.Util;
+using CommonRepository = XIVLauncher.Common.Repository;
 
 namespace XIVLauncher.NativeAOT;
 
@@ -305,4 +311,89 @@ public static class SdoV3Services
         Log.Information("SDO repair done: state={State} repaired={Repaired} failed={Failed}", state, repaired, failed);
         return new SdoRepairResult(state, repaired, failed, totalBytes, details.ToArray());
     }
+
+    // ---------- V3 增量更新（AtmoOmen GamePatch 架构：版本图 → 增量 zip → vcdiff 应用） ----------
+
+    /// <summary>V3 增量更新进度（轮询用）</summary>
+    public static string V3Phase  = string.Empty;
+    public static string V3File   = string.Empty;
+    public static long   V3Progress;
+    public static long   V3Total;
+    public static long   V3Speed;
+
+    /// <summary>
+    /// V3 版本检查：读本地 ffxivgame.ver → ver2.dat 版本图 BFS → null（已最新）或更新计划（包链）。
+    /// </summary>
+    public static async Task<SdoV3PlanResult> CheckV3UpdateAsync(DirectoryInfo gamePath)
+    {
+        var currentVersion = CommonRepository.Ffxiv.GetVer(gamePath);
+        using var metadataClient = new GamePatchMetadataClient();
+        var plan = await metadataClient.BuildUpdatePlan(currentVersion, forceUpdate: false).ConfigureAwait(false);
+
+        if (plan == null)
+            return new SdoV3PlanResult("up-to-date", currentVersion, currentVersion, []);
+
+        var packages = plan.Packages
+            .Select(p => new SdoV3PackageInfo(p.Name, p.From, p.To, p.VersionView))
+            .ToArray();
+        Log.Information("SDO V3 plan: {Count} packages {From} -> {To}", packages.Length, plan.CurrentDataVersion, plan.TargetDataVersion);
+        return new SdoV3PlanResult("needs-update", plan.CurrentGameVersion, plan.TargetGameVersion, packages);
+    }
+
+    /// <summary>
+    /// V3 增量更新执行：构建计划 → 逐包下载增量 zip → vcdiff 应用（需 libxivlauncher_xdelta_shim.dylib）。
+    /// 阻塞式；进度经 V3Phase/V3Progress 静态字段轮询。
+    /// </summary>
+    public static async Task<SdoV3UpdateResult> RunV3UpdateAsync(DirectoryInfo gamePath, string patchStorePath)
+    {
+        var currentVersion = CommonRepository.Ffxiv.GetVer(gamePath);
+        using var metadataClient = new GamePatchMetadataClient();
+        var plan = await metadataClient.BuildUpdatePlan(currentVersion, forceUpdate: false).ConfigureAwait(false);
+
+        if (plan == null)
+            return new SdoV3UpdateResult("up-to-date", 0, 0, 0);
+
+        // xdelta shim dylib 部署在 AppSupport/XIV on Mac/lib/（VCDIFFClient 从所在目录解析库文件）
+        var shimLibDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Library", "Application Support", "XIV on Mac", "lib");
+        var shimPath = Path.Combine(shimLibDir,
+            OperatingSystem.IsWindows() ? "xivlauncher_xdelta_shim.dll" : "libxivlauncher_xdelta_shim.dylib");
+
+        if (!File.Exists(shimPath))
+            return new SdoV3UpdateResult("shim-missing", 0, 0, 0);
+
+        using var installer = new GamePatchInstaller();
+        var vcdiff = new VCDIFFClient(shimPath);
+
+        var progress = new Progress<GamePatchProgress>(p =>
+        {
+            V3Phase    = p.PhaseText;
+            V3File     = p.CurrentFile;
+            V3Progress = (long)p.Progress;
+            V3Total    = (long)p.Total;
+            V3Speed    = p.Speed;
+        });
+
+        var patchPath = Directory.CreateDirectory(patchStorePath);
+        await installer.InstallAsync(
+            plan, gamePath, patchPath, vcdiff,
+            keepPatches: false,
+            progressUpdateInterval: TimeSpan.FromMilliseconds(500),
+            progress,
+            CancellationToken.None).ConfigureAwait(false);
+
+        var newVersion = CommonRepository.Ffxiv.GetVer(gamePath);
+        Log.Information("SDO V3 update done: {From} -> {To} (ver now {New})", plan.CurrentDataVersion, plan.TargetDataVersion, newVersion);
+        return new SdoV3UpdateResult("ok", plan.Packages.Count, plan.Packages.Count, 0);
+    }
 }
+
+/// <summary>V3 版本检查结果：State = up-to-date / needs-update</summary>
+public record SdoV3PlanResult(string State, string CurrentVersion, string TargetVersion, SdoV3PackageInfo[] Packages);
+
+public record SdoV3PackageInfo(string Name, string From, string To, string VersionView);
+
+public record SdoV3UpdateResult(string State, int PackagesApplied, int PackagesFailed, long TotalBytes);
+
+public record SdoV3UpdateProgress(string Phase, string File, long Progress, long Total, long Speed);
