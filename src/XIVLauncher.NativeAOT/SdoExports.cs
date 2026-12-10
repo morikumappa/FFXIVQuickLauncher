@@ -370,10 +370,13 @@ public static class SdoExports
     });
 
     /// <summary>
-    /// 卫月启动器（P3）：与 LaunchServices.StartGameAndAddon 同构，差异仅语言——
-    /// injector 的 --dalamud-client-language 枚举只认 0-3（ja/en/de/fr），传 4 直接
-    /// CommandLineException "not a valid supported language"（2026-12-11 实测）。
-    /// 国服中文走 dalamudConfig.json 的 LanguageOverride:"zh"（现役 Core 1.63 同款，见 EnsureDalamudConfig）。
+    /// 卫月启动器（P3）：与 LaunchServices.StartGameAndAddon 同构。
+    /// 语言传 ClientLanguage(4)=ChineseSimplified——国服 sqpack 部分表（Recipe 等）没有 en，
+    /// 传 English 会让 RecipeData/FontAtlasFactory/NetworkHandlers 服务初始化失败（2026-12-11 真机实测）。
+    /// 注意：injector 必须是 aonyx 2026-12-11 重发的 15.0.4.2 包（md5 47af903e…）——
+    /// 12-05 的旧构建（46996be5…）枚举无 ChineseSimplified，数字 4 直接 CommandLineException。
+    /// updater 只在目录缺失或完整性不过时重下，旧目录自洽不会自动刷新（删 Hooks/15.0.4.2 即触发重下）。
+    /// 卫月 UI 中文另由 EnsureDalamudConfig 的 LanguageOverride:"zh" 控制。
     /// </summary>
     private static DalamudLauncher BuildDalamudLauncher()
     {
@@ -386,7 +389,7 @@ public static class SdoExports
             Program.Config.GamePath,
             Program.Storage!.Root,
             Program.Storage.GetFolder("logs"),
-            ClientLanguage.English,
+            (ClientLanguage)4,
             Program.Config.DalamudLoadDelay,
             fakeLogin: false,
             noPlugin: false,
