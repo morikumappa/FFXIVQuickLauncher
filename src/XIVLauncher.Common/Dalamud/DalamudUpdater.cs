@@ -567,7 +567,9 @@ namespace XIVLauncher.Common.Dalamud
 
         public async Task DownloadFile(string url, string path, TimeSpan timeout)
         {
-            if (this.forceProxy && url.Contains("/File/Get/"))
+            // CN：代理回退只对 goatcorp 的 kamori 生效——aonyx 没有 /File/GetProxy/ 端点（404）。
+            // 上游逻辑"失败一次就永久 forceProxy"，会让 aonyx 的全部后续重试 404（2026-12-11 真机实测）。
+            if (this.forceProxy && url.Contains("/File/Get/") && url.Contains("kamori.goats.dev"))
             {
                 url = url.Replace("/File/Get/", "/File/GetProxy/");
             }
