@@ -185,41 +185,10 @@ public static class SdoV3Services
         return (baseUrl, dataVersion, entries);
     }
 
-    /// <summary>
-    /// V3 内容寻址对象 key（XIVLauncher 6.8.1-4 SdoFileDownloadInstaller.GetFileKey 逆向实测一致）：
-    /// MD5(UTF-16LE("{appId}_{dataVersion}_{game\win\path 无前导}")) 大写。
-    /// </summary>
-    private static string GetFileKey(string dataVersion, string windowsPath)
-    {
-        var input = Encoding.Unicode.GetBytes($"{V3_APP_ID}_{dataVersion}_{windowsPath}");
-        return Convert.ToHexString(MD5.HashData(input));
-    }
-
-    /// <summary>CDN 签名：{host}/{md5utf8(CDN_KEY+uriPath+tsHex)}/{tsHex}{uriPath}（ottercorp CDNLinkSigner 同款）</summary>
-    private static string SignUrl(string rawUrl)
-    {
-        var uri        = new Uri(rawUrl);
-        var uriPath    = uri.AbsolutePath;
-        var tsHex      = DateTimeOffset.Now.ToUnixTimeSeconds().ToString("x");
-        var hash       = Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(CDN_KEY + uriPath + tsHex))).ToLowerInvariant();
-        return $"{uri.Scheme}://{uri.Host}/{hash}/{tsHex}{uriPath}";
-    }
-
-    private static string GetDownloadUrl(string baseUrl, string dataVersion, ListEntry entry)
-    {
-        // 正确结构：{host}/{签名md5}/{tsHex}{完整uriPath}。
-        // uriPath = BaseURL 路径段 + 清单路径的目录部分（去掉文件名）+ fileKey——fileKey 替换文件名
-        // （ottercorp GetDownloadUrl: pathParts.Take(pathParts.Length - 1)，2026-12-10 教训：fileKey 是追加在
-        // 文件名后则 403/404；签名输入 = CDN_KEY + 完整 uriPath + tsHex）
-        var fileKey       = GetFileKey(dataVersion, entry.WindowsPath);
-        var baseUri       = new Uri(baseUrl);
-        var segments      = entry.UrlPath.TrimStart('/').Split('/');
-        var dirPath       = string.Join('/', segments.Take(segments.Length - 1));
-        var uriPath       = baseUri.AbsolutePath.TrimEnd('/') + $"/{dirPath}/{fileKey}";
-        var tsHex         = DateTimeOffset.Now.ToUnixTimeSeconds().ToString("x");
-        var hash          = Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(CDN_KEY + uriPath + tsHex))).ToLowerInvariant();
-        return $"{baseUri.Scheme}://{baseUri.Host}/{hash}/{tsHex}{uriPath}";
-    }
+    // CN 去重（2026-12-11）：fileKey/签名/URL 构造唯一实现收敛到
+    // XIVLauncher.GamePatch.Patching.SdoFileDownload.SdoSignedDownloader（GamePatch 引用链内）
+    private static string GetDownloadUrl(string baseUrl, string dataVersion, ListEntry entry) =>
+        GamePatch.Patching.SdoFileDownload.SdoSignedDownloader.GetDownloadUrl(baseUrl, dataVersion, entry.WindowsPath);
 
     /// <summary>
     /// V3 按清单修复：完整性校验（fast）→ mismatch/missing 文件逐个签名下载 → MD5 校验 → 原子替换。
@@ -265,35 +234,16 @@ public static class SdoV3Services
                 Log.Information("SDO repair url: {Url}", url);
                 Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
 
-                using (var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
-                {
-                    resp.EnsureSuccessStatusCode();
-                    await using (var source = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-                    await using (var sink = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                // 去重：签名下载核心走 SdoSignedDownloader.DownloadSignedFileAsync（MD5 校验+原子替换内建）
+                var url2 = url;
+                await GamePatch.Patching.SdoFileDownload.SdoSignedDownloader.DownloadSignedFileAsync(
+                    client, url2, localPath, entry.Md5, entry.Size,
+                    onBytesRead: read =>
                     {
-                        var buffer = new byte[1 << 20];
-                        int read;
-                        while ((read = await source.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-                        {
-                            await sink.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
-                            var done = Interlocked.Add(ref doneBytes, read);
-                            Interlocked.Exchange(ref RepairDoneBytes, done);
-                        }
-                    }
-                }
+                        var done = Interlocked.Add(ref doneBytes, read);
+                        Interlocked.Exchange(ref RepairDoneBytes, done);
+                    }, ct).ConfigureAwait(false);
 
-                // 校验下载内容
-                var actualSize = new FileInfo(tmpPath).Length;
-                string actualMd5;
-                await using (var fs = File.OpenRead(tmpPath))
-                    actualMd5 = Convert.ToHexString(await MD5.HashDataAsync(fs, ct).ConfigureAwait(false)).Replace("-", "").ToLowerInvariant();
-
-                if (actualSize != entry.Size || actualMd5 != entry.Md5.ToLowerInvariant())
-                    throw new InvalidDataException($"下载内容校验失败: {entry.WindowsPath}");
-
-                if (File.Exists(localPath))
-                    File.Delete(localPath);
-                File.Move(tmpPath, localPath);
                 Interlocked.Increment(ref repaired);
                 details.Add(new SdoRepairFileResult(entry.LocalPath, "replaced", entry.Size));
             }
