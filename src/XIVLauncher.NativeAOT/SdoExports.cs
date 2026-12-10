@@ -371,10 +371,14 @@ public static class SdoExports
 
     /// <summary>
     /// 卫月启动器（P3）：与 LaunchServices.StartGameAndAddon 同构，差异仅语言——
-    /// 国服固定传 ChineseSimplified=4（ottercorp Dalamud 的 ClientLanguage 扩展枚举；本仓库 Common 枚举无此值，AOT 下按数值直传）。
+    /// injector 的 --dalamud-client-language 枚举只认 0-3（ja/en/de/fr），传 4 直接
+    /// CommandLineException "not a valid supported language"（2026-12-11 实测）。
+    /// 国服中文走 dalamudConfig.json 的 LanguageOverride:"zh"（现役 Core 1.63 同款，见 EnsureDalamudConfig）。
     /// </summary>
-    private static DalamudLauncher BuildDalamudLauncher() =>
-        new
+    private static DalamudLauncher BuildDalamudLauncher()
+    {
+        EnsureDalamudConfig();
+        return new DalamudLauncher
         (
             new UnixDalamudRunner(Program.CompatibilityTools!, Program.DotnetRuntime),
             Program.DalamudUpdater!,
@@ -382,13 +386,33 @@ public static class SdoExports
             Program.Config.GamePath,
             Program.Storage!.Root,
             Program.Storage.GetFolder("logs"),
-            (ClientLanguage)4,
+            ClientLanguage.English,
             Program.Config.DalamudLoadDelay,
             fakeLogin: false,
             noPlugin: false,
             noThirdPlugin: false,
             Troubleshooting.GetTroubleshootingJson()
         );
+    }
+
+    /// <summary>
+    /// 首次注入前确保 dalamudConfig.json 存在且带 LanguageOverride:"zh"（卫月 UI 中文的唯一正确入口）。
+    /// 文件已存在则不动——那是 Dalamud 自己管理的文件（插件仓库、FTUE 等状态都在里面），只在缺失时写最小配置。
+    /// </summary>
+    private static void EnsureDalamudConfig()
+    {
+        var configPath = Path.Combine(Program.Storage!.Root.FullName, "dalamudConfig.json");
+        if (File.Exists(configPath))
+            return;
+
+        const string minimalConfig =
+            "{\n" +
+            "  \"$type\": \"Dalamud.Configuration.Internal.DalamudConfiguration, Dalamud\",\n" +
+            "  \"LanguageOverride\": \"zh\"\n" +
+            "}";
+        File.WriteAllText(configPath, minimalConfig);
+        Log.Information("[CN] Wrote minimal dalamudConfig.json with LanguageOverride=zh");
+    }
 
     /// <summary>
     /// 卫月状态（P3 §7.3-4）：当前已装版本（dalamud/Hooks/*/version.json 最新一份）、目标版本（aonyx VersionInfo）、
