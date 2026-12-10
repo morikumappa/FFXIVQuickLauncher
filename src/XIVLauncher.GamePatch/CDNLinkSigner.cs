@@ -9,12 +9,7 @@ public static class CDNLinkSigner
     public static Uri Sign
     (
         Uri uri
-    )
-    {
-        var timeStampHex = DateTimeOffset.Now.ToUnixTimeSeconds().ToString("x");
-        var hashBytes    = MD5.HashData(Encoding.UTF8.GetBytes($"{SdoInfos.CDN_KEY}{uri.AbsolutePath}{timeStampHex}"));
-        var cdnKey       = Convert.ToHexStringLower(hashBytes);
-
-        return new($"{uri.Scheme}://{uri.Host}/{cdnKey}/{timeStampHex}{uri.AbsolutePath}");
-    }
+    ) =>
+        // CN 去重（2026-12-11）：签名实现收敛到 SdoSignedDownloader.SignUrl
+        new(Patching.SdoFileDownload.SdoSignedDownloader.SignUrl(uri.AbsoluteUri, SdoInfos.CDN_KEY));
 }

@@ -9,6 +9,8 @@ using XIVLauncher.Core.Constants;
 using XIVLauncher.GamePatch.Integrity;
 using XIVLauncher.GamePatch.Integrity.Models;
 
+using XIVLauncher.GamePatch.Patching.SdoFileDownload;
+
 namespace XIVLauncher.GamePatch;
 
 public class GameFileDownloader : IDisposable
@@ -404,23 +406,20 @@ public class GameFileDownloader : IDisposable
             throw new InvalidOperationException("Installer is not initialized.");
     }
 
+    // CN 去重（2026-12-11）：fileKey/签名下载唯一实现收敛到 Common.Patching.SdoFileDownload.SdoSignedDownloader
     private string GetFileKey
     (
         string filePath
     ) =>
-        GetFileKey(SdoInfos.APP_ID, dataVersion, filePath);
+        SdoSignedDownloader.GetFileKey(SdoInfos.APP_ID, dataVersion, filePath);
 
     internal static string GetFileKey
     (
         string appID,
         string version,
         string filePath
-    )
-    {
-        var inputBytes = Encoding.Unicode.GetBytes($"{appID}_{version}_{filePath}");
-        var hashBytes  = MD5.HashData(inputBytes);
-        return Convert.ToHexString(hashBytes);
-    }
+    ) =>
+        SdoSignedDownloader.GetFileKey(appID, version, filePath);
 
     private Uri GetDownloadURL
     (
@@ -428,12 +427,7 @@ public class GameFileDownloader : IDisposable
     )
     {
         filePath = GamePathNormalizer.NormalizeDownloadPath(filePath).TrimStart('\\');
-        var pathEnd = filePath.LastIndexOf('\\');
-        var directoryPath = pathEnd < 0 ?
-                                string.Empty :
-                                filePath[..pathEnd].Replace('\\', '/');
-        var uri = new Uri($"{downloadBaseURL}/{directoryPath}/{GetFileKey(filePath)}");
-        return CDNLinkSigner.Sign(uri);
+        return new Uri(SdoSignedDownloader.GetDownloadUrl(downloadBaseURL, dataVersion, filePath));
     }
 
     public enum InstallTaskState
