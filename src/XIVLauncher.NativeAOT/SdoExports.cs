@@ -580,12 +580,13 @@ public static class SdoExports
         return result;
     });
 
-    /// <summary>V3 增量更新进度轮询：{"Phase":…,"File":…,"Progress":n,"Total":n,"Speed":n}</summary>
+    /// <summary>V3 增量更新进度轮询：{"Phase":…,"File":…,"Progress":n,"Total":n,"Speed":n,"IsByteProgress":bool}
+    /// IsByteProgress=true 时 Progress/Total 为字节数（下载阶段）；false 时为包数/差分文件数（应用阶段，Speed 无效）</summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameV3UpdateProgress")]
     public static nint TryGameV3UpdateProgress() => Run(() => new SdoV3UpdateProgress(
         SdoV3Services.V3Phase, SdoV3Services.V3File,
         Volatile.Read(ref SdoV3Services.V3Progress), Volatile.Read(ref SdoV3Services.V3Total),
-        Volatile.Read(ref SdoV3Services.V3Speed)));
+        Volatile.Read(ref SdoV3Services.V3Speed), SdoV3Services.V3IsByteProgress));
 
     [UnmanagedCallersOnly(EntryPoint = "tryGameApplyPatch")]
     public static nint TryGameApplyPatch(nint gamePath) =>

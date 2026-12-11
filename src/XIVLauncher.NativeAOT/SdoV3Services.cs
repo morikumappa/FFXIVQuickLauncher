@@ -270,6 +270,7 @@ public static class SdoV3Services
     public static long   V3Progress;
     public static long   V3Total;
     public static long   V3Speed;
+    public static bool   V3IsByteProgress;
 
     /// <summary>
     /// V3 版本检查：读本地 ffxivgame.ver → ver2.dat 版本图 BFS → null（已最新）或更新计划（包链）。
@@ -323,6 +324,7 @@ public static class SdoV3Services
             V3Progress = (long)p.Progress;
             V3Total    = (long)p.Total;
             V3Speed    = p.Speed;
+            V3IsByteProgress = p.IsByteProgress;
         });
 
         var patchPath = Directory.CreateDirectory(patchStorePath);
@@ -346,4 +348,4 @@ public record SdoV3PackageInfo(string Name, string From, string To, string Versi
 
 public record SdoV3UpdateResult(string State, int PackagesApplied, int PackagesFailed, long TotalBytes);
 
-public record SdoV3UpdateProgress(string Phase, string File, long Progress, long Total, long Speed);
+public record SdoV3UpdateProgress(string Phase, string File, long Progress, long Total, long Speed, bool IsByteProgress);
