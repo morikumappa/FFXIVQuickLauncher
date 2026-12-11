@@ -502,6 +502,43 @@ public sealed class GamePatchInstaller : IDisposable
                             sourceVersion
                         );
 
+                        // CN mac（2026-12-11）：回退全量下载也上报字节进度（走下载区），
+                        // GB 级重下期间下载条/速度不能停摆；安装条保持当前 applied/total。
+                        // 多个回退下载并发（LargeFileGate=4），必须聚合为全局累计，否则下载条在各文件间来回跳
+                        Interlocked.Add(ref state.FallbackTotal, expectedTargetSize);
+                        long fbLastBytes = 0;
+                        fallbackDownloader.OnInstallProgress +=
+                            (index, fileProgress, fileTotal, totalProgress, total, taskState) =>
+                            {
+                                var delta = Math.Max(0, totalProgress - Interlocked.Exchange(ref fbLastBytes, totalProgress));
+                                var done = Interlocked.Add(ref state.FallbackDownloaded, delta);
+                                // 速度取全局聚合窗口（所有并发回退文件的总速率），单文件速率会被误读为单路下载
+                                var nowTicks = Stopwatch.GetTimestamp();
+                                long speed = 0;
+                                var lastTicks = Interlocked.Read(ref state.FallbackSpeedTicks);
+                                if (lastTicks != 0)
+                                {
+                                    var dt = nowTicks - lastTicks;
+                                    var db = done - Interlocked.Read(ref state.FallbackSpeedBytes);
+                                    if (dt > 0 && db > 0)
+                                        speed = db * Stopwatch.Frequency / dt;
+                                }
+                                Interlocked.Exchange(ref state.FallbackSpeedTicks, nowTicks);
+                                Interlocked.Exchange(ref state.FallbackSpeedBytes, done);
+                                progress?.Report
+                                (
+                                    new()
+                                    {
+                                        PhaseText      = $"正在下载完整文件{packagePhaseSuffix}",
+                                        CurrentFile    = targetRelativePath,
+                                        Progress       = done,
+                                        Total          = Interlocked.Read(ref state.FallbackTotal),
+                                        Speed          = speed,
+                                        IsByteProgress = true
+                                    }
+                                );
+                            };
+
                         await fallbackDownloader.VerifyFiles(gamePath.FullName, false, 1, token).ConfigureAwait(false);
 
                         if (fallbackDownloader.GetBrokenFiles().Count > 0)
@@ -580,9 +617,25 @@ public sealed class GamePatchInstaller : IDisposable
                     return;
 
                 var elapsedTicks = ticks - state.DownloadStartTicks;
-                var speed = elapsedTicks <= 0 ?
+                // CN mac（2026-12-11）：瞬时窗口速度（最近两次上报间隔的字节速率），对齐上游 patch 下载；
+                // 全程平均速度在长下载尾段会明显低于体感
+                var speedTicks = Interlocked.Read(ref state.LastSpeedTicks);
+                var speedBytes = Interlocked.Read(ref state.LastSpeedBytes);
+                long speed;
+                if (speedTicks == 0)
+                {
+                    speed = elapsedTicks <= 0 ?
                                 0 :
                                 Math.Max(0, Interlocked.Read(ref state.NetworkDownloaded)) * Stopwatch.Frequency / elapsedTicks;
+                }
+                else
+                {
+                    var windowTicks = ticks - speedTicks;
+                    var windowBytes = Math.Max(0, Interlocked.Read(ref state.NetworkDownloaded) - speedBytes);
+                    speed = windowTicks <= 0 ? 0 : windowBytes * Stopwatch.Frequency / windowTicks;
+                }
+                Interlocked.Exchange(ref state.LastSpeedTicks, ticks);
+                Interlocked.Exchange(ref state.LastSpeedBytes, Interlocked.Read(ref state.NetworkDownloaded));
 
                 progress?.Report
                 (
@@ -879,8 +932,14 @@ public sealed class GamePatchInstaller : IDisposable
         public long Applied;
         public long Downloaded;
         public long DownloadStartTicks;
+        public long FallbackDownloaded;
+        public long FallbackSpeedBytes;
+        public long FallbackSpeedTicks;
+        public long FallbackTotal;
         public long LastApplyReportTicks;
         public long LastDownloadReportTicks;
+        public long LastSpeedBytes;
+        public long LastSpeedTicks;
         public long MergeTicks;
         public long NetworkDownloaded;
         public long PrecheckTicks;
@@ -902,7 +961,13 @@ public sealed class GamePatchInstaller : IDisposable
         {
             Downloaded              = 0;
             NetworkDownloaded       = 0;
+            FallbackDownloaded      = 0;
+            FallbackSpeedBytes      = 0;
+            FallbackSpeedTicks      = 0;
+            FallbackTotal           = 0;
             LastDownloadReportTicks = 0;
+            LastSpeedTicks          = 0;
+            LastSpeedBytes          = 0;
             DownloadStartTicks      = Stopwatch.GetTimestamp();
             ReportIntervalTicks     = Stopwatch.Frequency * Math.Max(1, (int)progressUpdateInterval.TotalMilliseconds) / 1000;
             ReusedPackageFileCount  = 0;
