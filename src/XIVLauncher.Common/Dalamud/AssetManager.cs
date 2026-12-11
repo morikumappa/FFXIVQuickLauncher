@@ -216,6 +216,11 @@ namespace XIVLauncher.Common.Dalamud
 
             foreach (var toDelete in baseDir.GetDirectories())
             {
+                // CN: local/ 存放用户自定义资产（国服中文字体 MissingFontTips/NotoSansScMedium），
+                // 不是旧版本目录，不能清掉——卫月汉化字体反复丢失的根因（XIV-on-Mac-CN 2026-12-12）
+                if (toDelete.Name == "local")
+                    continue;
+
                 if (toDelete.Name != devDir.Name && toDelete.Name != currentDir.Name)
                 {
                     toDelete.Delete(true);
