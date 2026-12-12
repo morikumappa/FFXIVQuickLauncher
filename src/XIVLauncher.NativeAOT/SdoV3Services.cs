@@ -70,39 +70,30 @@ public static class SdoV3Services
     {
         var listText = await client.GetStringAsync(SdoInfos.CLIENT_ALL_FILES_LIST_URL).ConfigureAwait(false);
         var lines    = listText.Trim().Split('\n');
-        // 头行：BaseURL|AppID|DataVersion
-        var headerParts = lines[0].Trim().Split('|');
-        var problems    = new List<SdoIntegrityProblem>();
-        var gameDir     = gamePath.FullName;
+        var problems = new List<SdoIntegrityProblem>();
+        var gameDir  = gamePath.FullName;
 
-        var listed    = 0;
-        var okCount   = 0;
+        // 清单路径是 Windows 形态 game\sqpack\...，game\ 前缀对应本地 <gamePath>/game/ 子目录（实测 v3.13）
+        var entries      = ParseListEntries(lines);
+        var listed       = 0;
+        var okCount      = 0;
         var checkedCount = 0;
 
-        for (var i = 1; i < lines.Length; i++)
+        foreach (var entry in entries)
         {
-            var parts = lines[i].Trim().Split('|');
-            if (parts.Length < 3) continue;
-
-            // 清单路径是 Windows 形态 game\sqpack\...，game\ 前缀对应本地 <gamePath>/game/ 子目录（实测 v3.13）
-            var rawPath = parts[0].Trim();
-            var relative = rawPath.Replace('\\', '/');
-            if (relative.StartsWith('/')) relative = relative[1..];
-            var localPath = Path.Combine(gameDir, relative);
-            if (!long.TryParse(parts[1], out var expectedSize)) continue;
-            var expectedMd5 = parts[2].Trim().ToLowerInvariant();
+            var localPath = Path.Combine(gameDir, entry.LocalPath);
             listed++;
 
             if (!File.Exists(localPath))
             {
-                problems.Add(new SdoIntegrityProblem(relative, "missing", expectedSize, 0));
+                problems.Add(new SdoIntegrityProblem(entry.LocalPath, "missing", entry.Size, 0));
                 continue;
             }
 
             var actualSize = new FileInfo(localPath).Length;
-            if (actualSize != expectedSize)
+            if (actualSize != entry.Size)
             {
-                problems.Add(new SdoIntegrityProblem(relative, "size-mismatch", expectedSize, actualSize));
+                problems.Add(new SdoIntegrityProblem(entry.LocalPath, "size-mismatch", entry.Size, actualSize));
                 continue;
             }
 
@@ -115,12 +106,8 @@ public static class SdoV3Services
         if (Directory.Exists(Path.Combine(gameDir, "game", "sqpack")))
         {
             var listedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (var i = 1; i < lines.Length; i++)
-            {
-                var parts = lines[i].Trim().Split('|');
-                if (parts.Length >= 3)
-                    listedSet.Add(parts[0].Trim().Replace('\\', '/').TrimStart('/'));
-            }
+            foreach (var entry in entries)
+                listedSet.Add(entry.LocalPath);
 
             foreach (var file in Directory.EnumerateFiles(Path.Combine(gameDir, "game"), "*", SearchOption.AllDirectories))
             {
@@ -133,25 +120,20 @@ public static class SdoV3Services
         if (deep)
         {
             // deep 模式：对清单覆盖的全部文件做 MD5（含 size 已匹配的）
-            for (var i = 1; i < lines.Length; i++)
+            foreach (var entry in entries)
             {
-                var parts = lines[i].Trim().Split('|');
-                if (parts.Length < 3) continue;
-                var relative = parts[0].Trim().Replace('\\', '/').TrimStart('/');
-                if (relative.StartsWith('/')) relative = relative[1..];
-                var localPath = Path.Combine(gameDir, relative);
+                var localPath = Path.Combine(gameDir, entry.LocalPath);
                 if (!File.Exists(localPath)) continue;
-                if (!long.TryParse(parts[1], out var expectedSize)) continue;
 
                 using var stream  = File.OpenRead(localPath);
                 var       md5     = System.Security.Cryptography.MD5.Create();
                 var       hash    = Convert.ToHexString(md5.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
                 var       actual  = new FileInfo(localPath).Length;
                 checkedCount++;
-                if (actual == expectedSize && hash == parts[2].Trim().ToLowerInvariant())
+                if (actual == entry.Size && hash == entry.Md5.ToLowerInvariant())
                     okCount++;
                 else
-                    problems.Add(new SdoIntegrityProblem(relative, "md5-mismatch", expectedSize, actual));
+                    problems.Add(new SdoIntegrityProblem(entry.LocalPath, "md5-mismatch", entry.Size, actual));
             }
 
         }
@@ -163,31 +145,72 @@ public static class SdoV3Services
 
     // ---------- V3 按清单修复（重下 mismatch 文件，机制经 XIVLauncher 6.8.1-4 日志逆向破解） ----------
 
-    private sealed record ListEntry(string WindowsPath, string UrlPath, string LocalPath, long Size, string Md5);
+    private sealed record ListEntry(string WindowsPath, string LocalPath, long Size, string Md5);
+
+    /// <summary>
+    /// 清单来自网络，路径字段不可信：拒绝绝对路径、盘符与 .. 段，保证 Path.Combine(gameDir, LocalPath)
+    /// 只会落在 gameDir 内。否则一份被篡改的清单就能让「修复游戏文件」往任意路径写文件。
+    /// </summary>
+    private static bool IsSafeRelativePath(string relativePath)
+    {
+        if (relativePath.Length == 0 || relativePath.Contains(':') || Path.IsPathRooted(relativePath))
+            return false;
+
+        foreach (var segment in relativePath.Split('/'))
+            if (segment == "..")
+                return false;
+
+        return true;
+    }
+
+    /// <summary>清单条目行 path|size|md5 → 条目；格式不对或路径不安全的行返回 false。</summary>
+    private static bool TryParseListEntry(string line, out ListEntry entry)
+    {
+        entry = null!;
+
+        var parts = line.Trim().Split('|');
+        if (parts.Length < 3) return false;
+        if (!long.TryParse(parts[1], out var size)) return false;
+
+        // WindowsPath 必须是清单原文：CDN fileKey 按原文（UTF-16LE MD5）计算，改写会让签名 URL 全失效
+        var windowsPath = parts[0].Trim();
+        var localPath   = windowsPath.Replace('\\', '/').TrimStart('/');
+        if (!IsSafeRelativePath(localPath)) return false;
+
+        entry = new ListEntry(windowsPath, localPath, size, parts[2].Trim().ToUpperInvariant());
+        return true;
+    }
+
+    /// <summary>解析清单条目行（跳过首行表头 BaseUrl|AppID|DataVersion）</summary>
+    private static List<ListEntry> ParseListEntries(string[] lines)
+    {
+        var entries = new List<ListEntry>();
+        var skipped = 0;
+
+        for (var i = 1; i < lines.Length; i++)
+        {
+            if (TryParseListEntry(lines[i], out var entry))
+                entries.Add(entry);
+            else if (lines[i].Trim().Length > 0)
+                skipped++;
+        }
+
+        if (skipped > 0)
+            Log.Warning("SDO 清单：{Skipped} 行格式异常或路径不安全，已跳过", skipped);
+
+        return entries;
+    }
 
     /// <summary>下载 V3 清单并解析。头行：BaseUrl|AppID|DataVersion；条目 path|size|md5。</summary>
-    private static async Task<(string BaseUrl, string DataVersion, List<ListEntry> Entries)> DownloadFileListAsync()
+    private static async Task<(string BaseUrl, string DataVersion, List<ListEntry> Entries)> DownloadFileListAsync(CancellationToken cancellationToken)
     {
-        var listText = await client.GetStringAsync(SdoInfos.CLIENT_ALL_FILES_LIST_URL).ConfigureAwait(false);
+        var listText = await client.GetStringAsync(SdoInfos.CLIENT_ALL_FILES_LIST_URL, cancellationToken).ConfigureAwait(false);
         var lines    = listText.Trim().Split('\n');
         var header   = lines[0].Trim().Split('|');
         var baseUrl  = header[0].TrimEnd('/');
         var dataVersion = header.Length >= 3 ? header[2].Trim() : "0.0.0.0";
 
-        var entries = new List<ListEntry>();
-        for (var i = 1; i < lines.Length; i++)
-        {
-            var parts = lines[i].Trim().Split('|');
-            if (parts.Length < 3) continue;
-            if (!long.TryParse(parts[1], out var size)) continue;
-
-            var windowsPath = parts[0].Trim();                       // game\sqpack\ffxiv\xxx（无前导反斜杠）
-            var urlPath     = "/" + windowsPath.Replace('\\', '/');  // /game/sqpack/ffxiv/xxx
-            var localPath   = windowsPath.Replace('\\', '/');        // game/sqpack/ffxiv/xxx
-            entries.Add(new ListEntry(windowsPath, urlPath, localPath, size, parts[2].Trim().ToUpperInvariant()));
-        }
-
-        return (baseUrl, dataVersion, entries);
+        return (baseUrl, dataVersion, ParseListEntries(lines));
     }
 
     // CN 去重（2026-12-11）：fileKey/签名/URL 构造唯一实现收敛到
@@ -201,9 +224,25 @@ public static class SdoV3Services
     /// </summary>
     public static async Task<SdoRepairResult> RepairFilesAsync(DirectoryInfo gamePath, int concurrentCount = 4)
     {
-        var (baseUrl, dataVersion, entries) = await DownloadFileListAsync().ConfigureAwait(false);
-        RepairCts = new CancellationTokenSource();
-        var repairCt = RepairCts.Token;
+        // 取消信号必须在拉清单之前就绪：清单下载期间（弱网可达数十秒）CancelRepair 若打在上一轮遗留的
+        // 实例上会完全无效，Swift 侧表现为「取消下载」点了没反应
+        var cts = new CancellationTokenSource();
+        RepairCts = cts;
+        var repairCt = cts.Token;
+
+        string           baseUrl;
+        string           dataVersion;
+        List<ListEntry>  entries;
+        try
+        {
+            (baseUrl, dataVersion, entries) = await DownloadFileListAsync(repairCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Information("SDO repair cancelled while downloading the file list");
+            return new SdoRepairResult("cancelled", 0, 0, 0, []);
+        }
+
         var gameDir = gamePath.FullName;
 
         // 找 mismatch（size 快校验；md5 在下载后统一比对，此处不重复读盘）

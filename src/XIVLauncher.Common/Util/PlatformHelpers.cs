@@ -57,6 +57,10 @@ public static class PlatformHelpers
         SharpCompress.Common.DictionarySizeLimits.Lzma2 = 256 * 1024 * 1024;
         Directory.CreateDirectory(output);
 
+        var root = Path.GetFullPath(output);
+        if (!root.EndsWith(Path.DirectorySeparatorChar))
+            root += Path.DirectorySeparatorChar;
+
         using (var archive = SharpCompress.Archives.SevenZip.SevenZipArchive.OpenArchive(path, new SharpCompress.Readers.ReaderOptions()))
         using (var reader = archive.ExtractAllEntries())
         {
@@ -65,7 +69,15 @@ public static class PlatformHelpers
                 if (reader.Entry.IsDirectory)
                     continue;
 
-                var target = Path.Combine(output, reader.Entry.Key!.Replace('\\', '/'));
+                // 归档条目名不可信：Path.Combine 遇到绝对路径会直接丢掉前半段，条目名以 / 开头或含 ..
+                // 都能写到 output 之外（zip-slip），解出来再判断是否仍在 root 内
+                var target = Path.GetFullPath(Path.Combine(root, reader.Entry.Key!.Replace('\\', '/')));
+                if (!target.StartsWith(root, StringComparison.Ordinal))
+                {
+                    Log.Warning("[DUPDATE] 跳过越界条目：{Entry}", reader.Entry.Key);
+                    continue;
+                }
+
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 using var entryStream = reader.OpenEntryStream();
                 using var fileStream = new FileStream(target, FileMode.Create);

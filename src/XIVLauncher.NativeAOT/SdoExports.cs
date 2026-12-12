@@ -193,18 +193,14 @@ public static class SdoExports
 
         if (result.ReturnCode == 0 && result.Data.NextAction == 0)
         {
-            var sndaId  = result.Data.SndaID;
-            var tgt     = result.Data.Tgt;
-            var account = !string.IsNullOrEmpty(result.Data.InputUserID)
-                              ? result.Data.InputUserID
-                              : session.Context.GetAccountGroupAsync(tgt, sndaId).GetAwaiter().GetResult() ?? sndaId;
-            var login = LoginChannelContext.BuildOkLoginResult
-            (
-                account, sndaId, null, result.Data.QuickLoginSecret,
-                LoginType.QRCode, tgt, session.Guid, session.Profile
-            );
+            if (!TryBuildInteractiveLogin(session, result, LoginType.QRCode, null, out var poll))
+            {
+                RemoveSession((int)handle);
+                throw new LoginException(result.ReturnCode, NoSessionMessage(result));
+            }
+
             RemoveSession((int)handle);
-            return PollOk(ToSdoLoginResult(login));
+            return poll;
         }
 
         if (result.ReturnCode == (int)LoginExceptionCode.QrCodeVerifyFailed)
@@ -267,13 +263,16 @@ public static class SdoExports
         {
             case 0:
             {
-                var login = LoginChannelContext.BuildOkLoginResult
-                (
-                    session.Account, result.Data.SndaID, null, result.Data.QuickLoginSecret,
-                    LoginType.Slide, result.Data.Tgt, session.Guid, session.Profile
-                );
+                // ReturnCode==0 只代表这次查询请求成功，不等于登录完成；缺 TGT/SndaID 时
+                // BuildOkLoginResult 会产出「形状合法但字段全空」的会话，Swift 侧会当登录成功写进钥匙串
+                if (!TryBuildInteractiveLogin(session, result, LoginType.Slide, session.Account, out var poll))
+                {
+                    RemoveSession((int)handle);
+                    throw new LoginException(result.ReturnCode, NoSessionMessage(result));
+                }
+
                 RemoveSession((int)handle);
-                return PollOk(ToSdoLoginResult(login));
+                return poll;
             }
             case -10516808: // 手机端尚未确认（SlideLoginChannel 同款等待码）
                 return new SdoPollResult("waiting", "", "", "", "", "", "");
@@ -499,6 +498,44 @@ public static class SdoExports
 
     private static SdoPollResult PollOk(SdoLoginResult login) =>
         new("ok", login.SndaId, login.SessionId, login.QuickLoginSecret, login.Tgt, login.Guid, login.InputUserId);
+
+    /// <summary>
+    /// 扫码/推送轮询成功分支的统一收口：必须真的拿到 TGT 与 SndaID 才算登录完成。
+    /// 两条通道的成功判定原先各写各的（推送只判 ReturnCode==0），缺 TGT 时会把空会话当成功返回。
+    /// </summary>
+    private static bool TryBuildInteractiveLogin
+    (
+        SdoInteractiveSession session,
+        LoginResponse         result,
+        LoginType             loginType,
+        string?               accountOverride,
+        out SdoPollResult     poll
+    )
+    {
+        poll = null!;
+
+        var sndaId = result.Data.SndaID;
+        var tgt    = result.Data.Tgt;
+        if (string.IsNullOrEmpty(sndaId) || string.IsNullOrEmpty(tgt))
+            return false;
+
+        var account = accountOverride;
+        if (string.IsNullOrEmpty(account))
+            account = !string.IsNullOrEmpty(result.Data.InputUserID)
+                          ? result.Data.InputUserID
+                          : session.Context.GetAccountGroupAsync(tgt, sndaId).GetAwaiter().GetResult() ?? sndaId;
+
+        var login = LoginChannelContext.BuildOkLoginResult
+        (
+            account, sndaId, null, result.Data.QuickLoginSecret,
+            loginType, tgt, session.Guid, session.Profile
+        );
+        poll = PollOk(ToSdoLoginResult(login));
+        return true;
+    }
+
+    private static string NoSessionMessage(LoginResponse result) =>
+        string.IsNullOrEmpty(result.Data.FailReason) ? "登录未返回有效会话，请重试" : result.Data.FailReason;
 
     /// <summary>
     /// 正式占位而非未实现：mac 上 WeGame 依赖 version.dll 劫持 + NamedPipe，不可行（开发计划 §0）。
