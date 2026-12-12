@@ -102,3 +102,16 @@ dotnet build .\src\XIVLauncher.sln -c Release
 <div align="center">
   <sub>Final Fantasy XIV © SQUARE ENIX CO., LTD. / 盛趣游戏。<br />本项目仅为社区维护的第三方工具</sub>
 </div>
+
+## 致谢 / Acknowledgements
+
+本仓库是 [goatcorp/FFXIVQuickLauncher](https://github.com/goatcorp/FFXIVQuickLauncher)（XIVLauncher，GPL-3.0）的国服分支，在其基础上：
+
+- **[AtmoOmen/FFXIVQuickLauncher](https://github.com/AtmoOmen/FFXIVQuickLauncher)**（CN 分支）—— 国服登录协议（合服后无大区形态）、设备指纹、V3 CDN 签名与全量下载机制的移植来源。
+- **[ottercorp](https://github.com/ottercorp)** —— 国服协议先行者（Soil 6.8.1 等），本项目演进全程的对照系。
+- **[ottercorp/Dalamud](https://github.com/ottercorp/Dalamud)**（[aonyx.ffxiv.wang](https://aonyx.ffxiv.wang) 分发）—— 国服 Dalamud 与 .NET 运行时分发（AGPL-3.0）。
+- **[3Shain/dxmt](https://github.com/3Shain/dxmt)** —— D3D11→Metal 转换层。
+- **[WineHQ](https://www.winehq.org)** —— Wine 运行时（LGPL-2.1）。
+- **xdelta3**（Apache-2.0）、**Serilog**、**SharpCompress** 等第三方库以各包随附许可为准。
+
+本分支由 [XIV on Mac CN](https://github.com/morikumappa/XIV-on-Mac-CN) 项目维护，仅用于连接国服（盛趣游戏运营）。
