@@ -507,14 +507,6 @@ public static class SdoExports
     public static nint TrySdoWeGameLogin(nint sid, bool repair) =>
         Return(new SdoErrorResult("unsupported on macOS"));
 
-    [UnmanagedCallersOnly(EntryPoint = "trySdoDiagnoseLaunch")]
-    public static nint TrySdoDiagnoseLaunch() =>
-        NotImplemented(nameof(TrySdoDiagnoseLaunch), "诊断拆分中（旧 SdoLaunchDiagnostics → C#）");
-
-    [UnmanagedCallersOnly(EntryPoint = "trySdoRepairLaunch")]
-    public static nint TrySdoRepairLaunch() =>
-        NotImplemented(nameof(TrySdoRepairLaunch), "修复流程待 P5");
-
     /// <summary>P5 修复工具地基（§9.2）：V3 官方清单逐文件校验，deep=false 只比 size，deep=true 全量 MD5</summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameIntegrityCheck")]
     public static nint TryGameIntegrityCheck(nint gamePath, bool deep) => Run(() =>
@@ -605,10 +597,6 @@ public static class SdoExports
         Volatile.Read(ref SdoV3Services.V3Progress), Volatile.Read(ref SdoV3Services.V3Total),
         Volatile.Read(ref SdoV3Services.V3Speed), SdoV3Services.V3IsByteProgress));
 
-    [UnmanagedCallersOnly(EntryPoint = "tryGameApplyPatch")]
-    public static nint TryGameApplyPatch(nint gamePath) =>
-        NotImplemented(nameof(TryGameApplyPatch), "ZiPatch 四补丁移植中（P5，§9.1）");
-
     // ---------- 内部 ----------
 
     private static SdoLoginResult ToSdoLoginResult(LoginResult result)
@@ -645,12 +633,6 @@ public static class SdoExports
             Log.Error(ex, "SDO export failed unexpectedly");
             return Return(new SdoErrorResult($"{ex.GetType().Name}: {ex.Message}"));
         }
-    }
-
-    private static nint NotImplemented(string export, string note)
-    {
-        Log.Warning("Sdo export {Export} called but not implemented yet: {Note}", export, note);
-        return Return(new SdoErrorResult($"{export} not implemented: {note}"));
     }
 
     private static nint Return(object result)
