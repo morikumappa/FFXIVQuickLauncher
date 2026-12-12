@@ -404,7 +404,9 @@ public sealed class LoginChannelContext
         }
         catch (JsonException ex)
         {
-            throw new JsonException($"{ex.Message}\n {reply}");
+            // 不把响应原文带进异常：登录响应里有 tgt/ticket/autoLoginSessionKey，异常消息会经
+            // SdoExports.Run() 的 {"Error":…} 直接弹到 Swift 界面并写进日志。只留端点与长度够定位。
+            throw new JsonException($"{ex.Message}（endPoint={endPoint}，响应长度 {reply.Length}）", ex);
         }
     }
 
