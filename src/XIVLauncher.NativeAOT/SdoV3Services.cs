@@ -54,6 +54,11 @@ public static class SdoV3Services
     public static long RepairDoneBytes;
     public static long RepairTotalBytes;
 
+    /// <summary>修复/全量下载取消信号：tryGameRepairCancel 置位；每次 RepairFilesAsync 开头换新实例（CTS 取消后不可复用）</summary>
+    public static CancellationTokenSource RepairCts = new();
+
+    public static void CancelRepair() => RepairCts.Cancel();
+
     // ---------- V3 完整性校验（修复工具地基，计划 §9.2） ----------
 
     /// <summary>
@@ -197,6 +202,8 @@ public static class SdoV3Services
     public static async Task<SdoRepairResult> RepairFilesAsync(DirectoryInfo gamePath, int concurrentCount = 4)
     {
         var (baseUrl, dataVersion, entries) = await DownloadFileListAsync().ConfigureAwait(false);
+        RepairCts = new CancellationTokenSource();
+        var repairCt = RepairCts.Token;
         var gameDir = gamePath.FullName;
 
         // 找 mismatch（size 快校验；md5 在下载后统一比对，此处不重复读盘）
@@ -223,8 +230,10 @@ public static class SdoV3Services
         var failed    = 0;
         var doneBytes = 0L;
 
-        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, concurrentCount) };
-        await Parallel.ForEachAsync(toRepair, options, async (entry, ct) =>
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, concurrentCount), CancellationToken = repairCt };
+        try
+        {
+            await Parallel.ForEachAsync(toRepair, options, async (entry, ct) =>
         {
             var localPath = Path.Combine(gameDir, entry.LocalPath);
             var tmpPath   = localPath + ".tmp";
@@ -255,6 +264,29 @@ public static class SdoV3Services
                 try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { /* 清理失败忽略 */ }
             }
         }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户取消（tryGameRepairCancel）：进行中的连接已中断，已替换文件保留，幂等续传
+            Interlocked.Exchange(ref RepairDoneBytes, doneBytes);
+            Log.Information("SDO repair cancelled: repaired={Repaired} failed={Failed} doneBytes={Done}", repaired, failed, doneBytes);
+            return new SdoRepairResult("cancelled", repaired, failed, doneBytes, details.ToArray());
+        }
+
+        // 对齐官方 GameInstaller：安装/修复完成后确保 ffxivgame.bck 与 .ver 一致。
+        // .bck 是官方安装器的产物、不在清单里，缺了它客户端版本校验过不去（2026-12-12 全新安装实测黑屏）
+        var verPath = Path.Combine(gameDir, "ffxivgame.ver");
+        var bckPath = Path.Combine(gameDir, "ffxivgame.bck");
+        if (File.Exists(verPath))
+        {
+            try { File.Copy(verPath, bckPath, overwrite: true); }
+            catch (Exception ex) { Log.Warning(ex, "SDO repair: 写入 ffxivgame.bck 失败"); }
+        }
+
+        // 游戏存档根目录必须预先存在：缺了它客户端在大厅握手阶段卡死（2026-12-12 全新安装实测，补上空目录即恢复）。
+        // 游戏自己只写这个目录里的文件、不会创建目录本身，官方安装器会建，V3 全量下载不会。
+        try { Directory.CreateDirectory(Path.Combine(gameDir, "My Games", "FINAL FANTASY XIV - A Realm Reborn")); }
+        catch (Exception ex) { Log.Warning(ex, "SDO repair: 创建 My Games 存档目录失败"); }
 
         Interlocked.Exchange(ref RepairDoneBytes, totalBytes);
         var state = failed == 0 ? "ok" : (repaired > 0 ? "partial" : "failed");

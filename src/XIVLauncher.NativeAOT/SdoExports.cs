@@ -533,20 +533,37 @@ public static class SdoExports
     /// 阻塞式（耗时 = mismatch 总字节数 / CDN 速度）；进度用 tryGameRepairProgress 轮询。
     /// </summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameRepairFiles")]
-    public static nint TryGameRepairFiles(nint gamePath) => Run(() =>
+    public static nint TryGameRepairFiles(nint gamePath, int concurrentCount) => Run(() =>
     {
         var path = Marshal.PtrToStringUTF8(gamePath) ?? string.Empty;
         var gamePathDir = new DirectoryInfo(path);
         if (!gamePathDir.Exists)
             return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
 
-        var result = SdoV3Services.RepairFilesAsync(gamePathDir).GetAwaiter().GetResult();
+        var result = SdoV3Services.RepairFilesAsync(gamePathDir, Math.Max(1, concurrentCount)).GetAwaiter().GetResult();
         return result;
     });
 
     /// <summary>修复进度轮询：{"Done":n,"Total":n}（字节）</summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameRepairProgress")]
     public static nint TryGameRepairProgress() => Run(() => new SdoRepairProgress(Volatile.Read(ref SdoV3Services.RepairDoneBytes), Volatile.Read(ref SdoV3Services.RepairTotalBytes)));
+
+    /// <summary>取消进行中的修复/全量下载：进行中的连接尽快中断，已替换文件保留（幂等续传）。tryGameRepairFiles 返回 State="cancelled"</summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryGameRepairCancel")]
+    public static nint TryGameRepairCancel() => Run(() =>
+    {
+        SdoV3Services.CancelRepair();
+        return new SdoCancelResult(true);
+    });
+
+    /// <summary>设置全局下载限速（MB/s，0=不限）：作用于 SdoSignedDownloader 全部连接。
+    /// Swift 设置页的「限制下载速度」原先只管 xom 自己的 cURL 下载路径，V3 全量下载不走那条路。</summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryGameSetDownloadSpeedLimit")]
+    public static nint TryGameSetDownloadSpeedLimit(double mbPerSec) => Run(() =>
+    {
+        GamePatch.Patching.SdoFileDownload.SdoSignedDownloader.SetSpeedLimit(mbPerSec);
+        return new SdoCancelResult(true);
+    });
 
     /// <summary>V3 版本检查（AtmoOmen 架构）：读 ffxivgame.ver → ver2.dat 版本图 → 更新计划或 up-to-date</summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameV3CheckUpdate")]
