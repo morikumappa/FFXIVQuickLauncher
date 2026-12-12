@@ -73,3 +73,16 @@ We feel like that this offers developers the __freedom to improve the game's fun
 XIVLauncher is not in-line with the game's ToS. We are doing our best to make it safe to use for everyone, and to our knowledge, no one ever got into trouble for using XIVLauncher, but please be aware that it is a possibility.<br>You can read through our [FAQ entry](https://goatcorp.github.io/faq/xl_troubleshooting#q-are-xivlauncher-dalamud-and-dalamud-plugins-safe-to-use) on this matter if you want to know more.
 
 ##### FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd. FINAL FANTASY XIV © 2010-2022 SQUARE ENIX CO., LTD. All Rights Reserved. We are not affiliated with SQUARE ENIX CO., LTD. in any way.
+
+## 致谢 / Acknowledgements
+
+本仓库是 [goatcorp/FFXIVQuickLauncher](https://github.com/goatcorp/FFXIVQuickLauncher)（XIVLauncher，GPL-3.0）的国服分支（NativeAOT 内核），在其基础上：
+
+- **[AtmoOmen/FFXIVQuickLauncher](https://github.com/AtmoOmen/FFXIVQuickLauncher)**（CN 分支）—— 国服登录协议、设备指纹、V3 CDN 签名与全量下载机制的移植来源。
+- **[ottercorp](https://github.com/ottercorp)** —— 国服协议先行者，本项目演进全程的对照系。
+- **[ottercorp/Dalamud](https://github.com/ottercorp/Dalamud)**（[aonyx.ffxiv.wang](https://aonyx.ffxiv.wang) 分发）—— 国服 Dalamud 与 .NET 运行时分发（AGPL-3.0）。
+- **goatcorp 上游的 GamePatch / V3 增量更新架构**（版本图 BFS → 增量 zip → vcdiff）—— 本分支的 V3 更新与修复系统在其骨架上完成国服适配。
+- **[3Shain/dxmt](https://github.com/3Shain/dxmt)** —— D3D11→Metal 转换层。
+- **xdelta3**（Apache-2.0）、**Serilog**、**SharpCompress** 等第三方库以各包随附许可为准。
+
+本分支由 [XIV on Mac CN](https://github.com/morikumappa/XIV-on-Mac-CN) 项目维护，仅用于连接国服（盛趣游戏运营）。
