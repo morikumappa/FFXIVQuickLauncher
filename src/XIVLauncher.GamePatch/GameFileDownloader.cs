@@ -407,19 +407,6 @@ public class GameFileDownloader : IDisposable
     }
 
     // CN 去重（2026-12-11）：fileKey/签名下载唯一实现收敛到 Common.Patching.SdoFileDownload.SdoSignedDownloader
-    private string GetFileKey
-    (
-        string filePath
-    ) =>
-        SdoSignedDownloader.GetFileKey(SdoInfos.APP_ID, dataVersion, filePath);
-
-    internal static string GetFileKey
-    (
-        string appID,
-        string version,
-        string filePath
-    ) =>
-        SdoSignedDownloader.GetFileKey(appID, version, filePath);
 
     private Uri GetDownloadURL
     (

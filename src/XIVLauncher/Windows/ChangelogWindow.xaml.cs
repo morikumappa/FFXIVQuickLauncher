@@ -103,28 +103,4 @@ public partial class ChangelogWindow
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) =>
         Close();
-
-    public class VersionMeta
-    {
-        [JsonPropertyName("version")]
-        public string Version { get; set; } = string.Empty;
-
-        [JsonPropertyName("url")]
-        public string URL { get; set; } = string.Empty;
-
-        [JsonPropertyName("changelog")]
-        public string Changelog { get; set; } = string.Empty;
-
-        [JsonPropertyName("when")]
-        public DateTime When { get; set; }
-    }
-
-    public class ReleaseMeta
-    {
-        [JsonPropertyName("releaseVersion")]
-        public VersionMeta ReleaseVersion { get; set; } = new();
-
-        [JsonPropertyName("prereleaseVersion")]
-        public VersionMeta PrereleaseVersion { get; set; } = new();
-    }
 }
