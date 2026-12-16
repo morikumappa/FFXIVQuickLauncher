@@ -48,10 +48,7 @@ public static class CnDeviceProfile
 {
     private const int CurrentVersion = 1;
 
-    private static string ProfileDir =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Library", "Application Support", "XIV on Mac CN");
+    private static string ProfileDir => CnPaths.ApplicationSupport;
 
     private static string ProfilePath => Path.Combine(ProfileDir, "device-profile.json");
 

@@ -26,6 +26,7 @@ using XIVLauncher.GamePatch.Update;
 using XIVLauncher.GamePatch.Update.Models;
 using XIVLauncher.Common;
 using XIVLauncher.Common.Util;
+using XIVLauncher.NativeAOT.Support;
 using CommonRepository = XIVLauncher.Common.Repository;
 
 namespace XIVLauncher.NativeAOT;
@@ -375,10 +376,8 @@ public static class SdoV3Services
         if (plan == null)
             return new SdoV3UpdateResult("up-to-date", 0, 0, 0);
 
-        // xdelta shim dylib 部署在 AppSupport/XIV on Mac/lib/（VCDIFFClient 从所在目录解析库文件）
-        var shimLibDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Library", "Application Support", "XIV on Mac", "lib");
+        // xdelta shim dylib 部署在 AppSupport/XIV on Mac CN/lib/（VCDIFFClient 从所在目录解析库文件）
+        var shimLibDir = Path.Combine(CnPaths.ApplicationSupport, "lib");
         var shimPath = Path.Combine(shimLibDir,
             OperatingSystem.IsWindows() ? "xivlauncher_xdelta_shim.dll" : "libxivlauncher_xdelta_shim.dylib");
 

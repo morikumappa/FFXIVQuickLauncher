@@ -619,9 +619,7 @@ public static class SdoExports
         if (!gamePathDir.Exists)
             return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
 
-        var patchStore = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Library", "Application Support", "XIV on Mac", "patchstore");
+        var patchStore = Path.Combine(CnPaths.ApplicationSupport, "patchstore");
         var result = SdoV3Services.RunV3UpdateAsync(gamePathDir, patchStore).GetAwaiter().GetResult();
         return result;
     });
