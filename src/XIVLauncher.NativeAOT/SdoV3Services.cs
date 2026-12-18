@@ -80,6 +80,31 @@ public static class SdoV3Services
 
     public static void CancelRepair() => RepairCts.Cancel();
 
+    /// <summary>按挂载点找路径所在卷：Unix 的 Path.GetPathRoot 只认 "/"，外置盘路径会错查系统盘。
+    /// 用 DriveInfo.GetDrives() 的最长前缀匹配定位真实挂载卷（/Volumes/xxx 会作为独立卷返回）。</summary>
+    private static DriveInfo? FindDriveForPath(string path)
+    {
+        DriveInfo? best = null;
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!drive.IsReady)
+                    continue;
+                var name = drive.Name;
+                if (name.Length <= 1 || name.Length <= (best?.Name.Length ?? 0))
+                    continue;
+                if (path.StartsWith(name, StringComparison.OrdinalIgnoreCase))
+                    best = drive;
+            }
+            catch
+            {
+                // 热插拔卷枚举可能抛异常，跳过该卷
+            }
+        }
+        return best;
+    }
+
     /// <summary>分块 MD5 校验，每读一块（1 MB）推进一次槽位进度——MD5.HashDataAsync 无中间回调，
     /// 大文件要几十秒才能算完，没有块级进度 UI 上该槽就静止了。吞吐与整块读等价（读盘瓶颈）。</summary>
     private static async Task<bool> VerifyFileMd5WithProgressAsync(string path, string expectedMd5, int slot, CancellationToken ct)
@@ -407,14 +432,17 @@ public static class SdoV3Services
 
         var totalBytes = toRepair.Sum(e => e.Size);
 
-        // P2-8：修复磁盘预检，按待修复总字节 + 1 GB 余量，不足时提前失败
-        var repairRoot = Path.GetPathRoot(Path.GetFullPath(gameDir));
-        if (!string.IsNullOrEmpty(repairRoot))
+        // P2-8：修复磁盘预检，按待修复总字节 + 1 GB 余量，不足时提前失败。
+        // 注意 Path.GetPathRoot 在 Unix 上只返回 "/"（不识别挂载点），DriveInfo("/") 查的是系统盘——
+        // 游戏在外置盘时会误报磁盘不足（2026-12-19 实测：外置 200GB 可用却报 52GB 不足），必须按挂载点匹配
+        var repairDrive = FindDriveForPath(gameDir);
+        if (repairDrive != null)
         {
-            var freeBytes = new DriveInfo(repairRoot).AvailableFreeSpace;
+            var freeBytes = repairDrive.AvailableFreeSpace;
             if (freeBytes < totalBytes + 1_000_000_000)
             {
-                Log.Warning("SDO repair: 磁盘空间不足, 可用 {Free} 字节, 需约 {Need} 字节", freeBytes, totalBytes + 1_000_000_000);
+                Log.Warning("SDO repair: 磁盘空间不足, 卷 {Volume} 可用 {Free} 字节, 需约 {Need} 字节",
+                    repairDrive.Name, freeBytes, totalBytes + 1_000_000_000);
                 RepairPhase = "idle";
                 return new SdoRepairResult("disk-full", 0, 0, totalBytes, []);
             }
@@ -599,14 +627,16 @@ public static class SdoV3Services
 
         // P2-8：磁盘空间预检。增量包大小要逐跳拉清单才可知，这里用保守下限（10 GB）——
         // 覆盖增量包 + 兜底全量下载（13 GB 级文件）的合理余量，不足时提前失败别让用户白等
-        var updateRoot = Path.GetPathRoot(Path.GetFullPath(gamePath.FullName));
-        if (!string.IsNullOrEmpty(updateRoot))
+        // 同修复预检：按挂载点找卷，Path.GetPathRoot 在 Unix 上会错查系统盘
+        var updateDrive = FindDriveForPath(gamePath.FullName);
+        if (updateDrive != null)
         {
-            var freeBytes = new DriveInfo(updateRoot).AvailableFreeSpace;
+            var freeBytes = updateDrive.AvailableFreeSpace;
             const long minFreeBytes = 10L * 1024 * 1024 * 1024;
             if (freeBytes < minFreeBytes)
             {
-                Log.Warning("SDO V3 update: 磁盘空间不足, 可用 {Free} 字节, 预检下限 {Min} 字节", freeBytes, minFreeBytes);
+                Log.Warning("SDO V3 update: 磁盘空间不足, 卷 {Volume} 可用 {Free} 字节, 预检下限 {Min} 字节",
+                    updateDrive.Name, freeBytes, minFreeBytes);
                 return new SdoV3UpdateResult("disk-full", 0, 0, 0);
             }
         }
