@@ -632,6 +632,16 @@ public static class SdoExports
         Volatile.Read(ref SdoV3Services.V3Progress), Volatile.Read(ref SdoV3Services.V3Total),
         Volatile.Read(ref SdoV3Services.V3Speed), SdoV3Services.V3IsByteProgress));
 
+    /// <summary>取消进行中的 V3 增量更新（P0-2）：RunV3UpdateAsync 会以 State="cancelled" 返回，
+    /// 已完成的包保留在 patchstore（含 .done 标记）以支持续跑。取消粒度：停止派发新任务并中断
+    /// 进行中的下载，当前正在合并的文件完成后才停（shim 无取消接口）。</summary>
+    [UnmanagedCallersOnly(EntryPoint = "tryGameV3UpdateCancel")]
+    public static nint TryGameV3UpdateCancel() => Run(() =>
+    {
+        SdoV3Services.CancelV3Update();
+        return new SdoCancelResult(true);
+    });
+
     // ---------- 内部 ----------
 
     private static SdoLoginResult ToSdoLoginResult(LoginResult result)

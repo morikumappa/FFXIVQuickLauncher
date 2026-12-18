@@ -62,6 +62,15 @@ public static class SdoV3Services
 
     public static void CancelRepair() => RepairCts.Cancel();
 
+    // ---------- V3 增量更新（P0-2 取消/续跑） ----------
+
+    /// <summary>V3 增量更新取消源。RunV3UpdateAsync 开头重建（不能用已取消的旧实例），
+    /// CancelV3Update 供导出层 tryGameV3UpdateCancel 调用。取消语义：停止派发新任务、
+    /// 中断进行中下载，当前正在合并的文件完成后停止（shim 无取消接口）。</summary>
+    public static CancellationTokenSource V3Cts = new();
+
+    public static void CancelV3Update() => V3Cts.Cancel();
+
     // ---------- V3 完整性校验（修复工具地基，计划 §9.2） ----------
 
     /// <summary>
@@ -387,6 +396,10 @@ public static class SdoV3Services
     /// </summary>
     public static async Task<SdoV3UpdateResult> RunV3UpdateAsync(DirectoryInfo gamePath, string patchStorePath)
     {
+        // P0-2：取消源在每次运行开头重建——沿用上一轮遗留（可能已取消）的实例会让本轮立即被取消
+        var v3Cts = new CancellationTokenSource();
+        V3Cts = v3Cts;
+
         var currentVersion = CommonRepository.Ffxiv.GetVer(gamePath);
         using var metadataClient = new GamePatchMetadataClient();
         var plan = await metadataClient.BuildUpdatePlan(currentVersion, forceUpdate: false).ConfigureAwait(false);
@@ -425,15 +438,40 @@ public static class SdoV3Services
         });
 
         var patchPath = Directory.CreateDirectory(patchStorePath);
-        await installer.InstallAsync(
-            plan, gamePath, patchPath, vcdiff,
-            keepPatches: false,
-            progressUpdateInterval: TimeSpan.FromMilliseconds(500),
-            progress,
-            CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            await installer.InstallAsync(
+                plan, gamePath, patchPath, vcdiff,
+                // P0-2 续跑：保留包缓存（重跑按 size+MD5 复用）+ .done 标记支持整包跳过；
+                // 取消/失败时 patchstore 一并保留，只有全链成功后才清
+                keepPatches: true,
+                progressUpdateInterval: TimeSpan.FromMilliseconds(500),
+                progress,
+                v3Cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Information("SDO V3 update cancelled after {Packages} packages", installer.CompletedPackageCount);
+            return new SdoV3UpdateResult("cancelled", installer.CompletedPackageCount, 0, 0);
+        }
 
         var newVersion = CommonRepository.Ffxiv.GetVer(gamePath);
         Log.Information("SDO V3 update done: {From} -> {To} (ver now {New})", plan.CurrentDataVersion, plan.TargetDataVersion, newVersion);
+
+        // P0-2：确认版本已推进到目标后才清空 patchstore（keepPatches:true 否则会无限累积）
+        if (string.Equals(newVersion, plan.TargetGameVersion, StringComparison.Ordinal))
+        {
+            try
+            {
+                Directory.Delete(patchStorePath, true);
+                Log.Information("[V3Patch] 全链完成, 清理更新包缓存 {Path}", patchStorePath);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "[V3Patch] 清理更新包缓存失败（不影响更新结果）{Path}", patchStorePath);
+            }
+        }
+
         return new SdoV3UpdateResult("ok", plan.Packages.Count, plan.Packages.Count, 0);
     }
 }
