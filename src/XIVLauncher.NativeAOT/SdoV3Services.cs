@@ -124,28 +124,46 @@ public static class SdoV3Services
             foreach (var file in Directory.EnumerateFiles(Path.Combine(gameDir, "game"), "*", SearchOption.AllDirectories))
             {
                 var rel = Path.GetRelativePath(gameDir, file).Replace('\\', '/');
-                if (!listedSet.Contains(rel))
-                    problems.Add(new SdoIntegrityProblem(rel, "extra", 0, new FileInfo(file).Length));
+                if (listedSet.Contains(rel))
+                    continue;
+
+                // P1-6 白名单：.bck 由修复流程主动生成、My Games 是用户 cfg/截图、repair_recycler
+                // 与 .tmp 是流程残留、shade 目录与 GameIntegrityChecker.CollectFiles 口径一致——
+                // 这些不在清单也不算损坏，否则装得好的游戏必然返回 damaged
+                var name = Path.GetFileName(rel);
+                if (name.Equals("ffxivgame.bck", StringComparison.OrdinalIgnoreCase)      ||
+                    rel.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)             ||
+                    rel.Contains("/My Games/", StringComparison.OrdinalIgnoreCase)       ||
+                    rel.Contains("/repair_recycler/", StringComparison.OrdinalIgnoreCase)||
+                    rel.Split('/').Any(seg => seg.Contains("shade", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                problems.Add(new SdoIntegrityProblem(rel, "extra", 0, new FileInfo(file).Length));
             }
         }
 
         if (deep)
         {
-            // deep 模式：对清单覆盖的全部文件做 MD5（含 size 已匹配的）
+            // deep 模式：对清单覆盖的全部文件做 MD5（含 size 已匹配的）。
+            // P1-6 计数修正：fast 循环已计过 checked/ok，这里只把「MD5 不符」的文件从 ok 转为问题，
+            // 不再重复累加 checked/ok（missing/size-mismatch 项也不重复复查）。
+            // 注：deep 无 UI 入口（调用方只有 deep:false），单线程暂可接受；将来加入口时需并行+进度。
             foreach (var entry in entries)
             {
                 var localPath = Path.Combine(gameDir, entry.LocalPath);
                 if (!File.Exists(localPath)) continue;
 
+                var      actual = new FileInfo(localPath).Length;
+                if (actual != entry.Size) continue;
+
                 using var stream  = File.OpenRead(localPath);
                 var       md5     = System.Security.Cryptography.MD5.Create();
                 var       hash    = Convert.ToHexString(md5.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
-                var       actual  = new FileInfo(localPath).Length;
-                checkedCount++;
-                if (actual == entry.Size && hash == entry.Md5.ToLowerInvariant())
-                    okCount++;
-                else
+                if (hash != entry.Md5.ToLowerInvariant())
+                {
+                    okCount--;
                     problems.Add(new SdoIntegrityProblem(entry.LocalPath, "md5-mismatch", entry.Size, actual));
+                }
             }
 
         }
