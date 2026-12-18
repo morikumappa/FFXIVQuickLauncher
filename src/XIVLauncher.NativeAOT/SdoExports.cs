@@ -37,6 +37,7 @@ namespace XIVLauncher.NativeAOT;
 [JsonSerializable(typeof(SdoRepairResult))]
 [JsonSerializable(typeof(SdoRepairFileResult[]))]
 [JsonSerializable(typeof(SdoRepairProgress))]
+[JsonSerializable(typeof(SdoVerifySlot))]
 [JsonSerializable(typeof(SdoV3PlanResult))]
 [JsonSerializable(typeof(SdoV3PackageInfo[]))]
 [JsonSerializable(typeof(SdoV3UpdateResult))]
@@ -573,17 +574,24 @@ public static class SdoExports
         return result;
     });
 
-    /// <summary>修复进度轮询：{"Phase":"verify|download|idle","File":"…","Done":n,"Total":n}（字节）；
-    /// Phase=verify 时 Done/Total 为预检校验进度，File 为当前校验文件</summary>
+    /// <summary>修复进度轮询：{"Phase":"verify|download|idle","Done":n,"Total":n,"Slots":[{"File":"…","Done":n,"Total":n},…]}；
+    /// Phase=verify 时 Done/Total 为预检校验总进度，Slots 为各并发槽正在校验的文件及单文件字节进度</summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameRepairProgress")]
     public static nint TryGameRepairProgress() => Run(() =>
     {
         var phase = SdoV3Services.RepairPhase;
-        return phase == "verify"
-            ? new SdoRepairProgress(phase, SdoV3Services.RepairVerifyCurrentFile,
-                Volatile.Read(ref SdoV3Services.RepairVerifyDoneBytes), Volatile.Read(ref SdoV3Services.RepairVerifyTotalBytes))
-            : new SdoRepairProgress(phase, "",
-                Volatile.Read(ref SdoV3Services.RepairDoneBytes), Volatile.Read(ref SdoV3Services.RepairTotalBytes));
+        if (phase != "verify")
+            return new SdoRepairProgress(phase,
+                Volatile.Read(ref SdoV3Services.RepairDoneBytes), Volatile.Read(ref SdoV3Services.RepairTotalBytes), null);
+
+        var slotCount = SdoV3Services.RepairVerifySlotFiles.Length;
+        var slots = new SdoVerifySlot[slotCount];
+        for (var i = 0; i < slotCount; i++)
+            slots[i] = new SdoVerifySlot(SdoV3Services.RepairVerifySlotFiles[i] ?? "",
+                Volatile.Read(ref SdoV3Services.RepairVerifySlotDone[i]),
+                Volatile.Read(ref SdoV3Services.RepairVerifySlotTotal[i]));
+        return new SdoRepairProgress(phase,
+            Volatile.Read(ref SdoV3Services.RepairVerifyDoneBytes), Volatile.Read(ref SdoV3Services.RepairVerifyTotalBytes), slots);
     });
 
     /// <summary>取消进行中的修复/全量下载：进行中的连接尽快中断，已替换文件保留（幂等续传）。tryGameRepairFiles 返回 State="cancelled"</summary>

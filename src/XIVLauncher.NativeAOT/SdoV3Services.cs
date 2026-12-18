@@ -36,8 +36,11 @@ public record SdoIntegrityProblem(string Path, string Kind, long ExpectedSize, l
 
 public record SdoIntegrityResult(string State, int TotalListed, int Checked, int Ok, SdoIntegrityProblem[] Problems);
 
-/// <summary>修复进度：Phase = verify（预检逐文件 MD5，File=当前文件）/ download（重下替换，File 空）</summary>
-public record SdoRepairProgress(string Phase, string File, long Done, long Total);
+/// <summary>校验槽位快照：并行校验时每个并发槽一个正在校验的文件</summary>
+public record SdoVerifySlot(string File, long Done, long Total);
+
+/// <summary>修复进度：Phase = verify（预检并行 MD5，Slots=各并发槽当前文件及单文件进度）/ download（重下替换）/ idle</summary>
+public record SdoRepairProgress(string Phase, long Done, long Total, SdoVerifySlot[]? Slots);
 
 /// <summary>单文件修复结果：Status = replaced（已重下替换）/ failed（下载或校验失败）/ missing-listed（清单缺失项无法定位）</summary>
 public record SdoRepairFileResult(string Path, string Status, long Size);
@@ -60,12 +63,15 @@ public static class SdoV3Services
     public static long RepairDoneBytes;
     public static long RepairTotalBytes;
 
-    /// <summary>校验阶段进度（预检逐文件 MD5 期间）：全量 MD5 会让预检从秒级变成分钟到几十分钟级，
+    /// <summary>校验阶段进度（预检并行 MD5 期间）：全量 MD5 会让预检从秒级变成分钟到几十分钟级，
     /// 没有进度反馈用户会以为卡死。Done 在每个文件算完后推进。</summary>
     public static long RepairVerifyDoneBytes;
     public static long RepairVerifyTotalBytes;
-    /// <summary>当前文件（校验阶段）</summary>
-    public static volatile string RepairVerifyCurrentFile = "";
+    /// <summary>校验槽位：每槽显示一个正在校验的文件。写者=对应 worker（独占槽），导出线程只读（显示用，读竞态无害）。
+    /// 槽位分配 = Interlocked 递增计数 % 槽数，活跃 worker 数 ≤ 槽数时各占一槽互不覆盖</summary>
+    public static string[] RepairVerifySlotFiles = [];
+    public static long[] RepairVerifySlotDone = [];
+    public static long[] RepairVerifySlotTotal = [];
     /// <summary>修复阶段：verify / download / idle。string 引用类型，volatile 保证跨导出可见</summary>
     public static volatile string RepairPhase = "idle";
 
@@ -73,6 +79,32 @@ public static class SdoV3Services
     public static CancellationTokenSource RepairCts = new();
 
     public static void CancelRepair() => RepairCts.Cancel();
+
+    /// <summary>分块 MD5 校验，每读一块（1 MB）推进一次槽位进度——MD5.HashDataAsync 无中间回调，
+    /// 大文件要几十秒才能算完，没有块级进度 UI 上该槽就静止了。吞吐与整块读等价（读盘瓶颈）。</summary>
+    private static async Task<bool> VerifyFileMd5WithProgressAsync(string path, string expectedMd5, int slot, CancellationToken ct)
+    {
+        using var md5 = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.MD5);
+        await using var stream = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
+            bufferSize: 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(1 << 20);
+        try
+        {
+            int read;
+            while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
+            {
+                md5.AppendData(buffer, 0, read);
+                RepairVerifySlotDone[slot] += read;
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
+        RepairVerifySlotDone[slot] = RepairVerifySlotTotal[slot];
+        return string.Equals(Convert.ToHexString(md5.GetHashAndReset()), expectedMd5, StringComparison.OrdinalIgnoreCase);
+    }
 
     // ---------- V3 增量更新（P0-2 取消/续跑） ----------
 
@@ -287,7 +319,18 @@ public static class SdoV3Services
 
         var gameDir = gamePath.FullName;
 
-        // 校验阶段进度：预检全量 MD5 耗时分钟到几十分钟级，必须让 Swift 轮询到 Phase="verify"
+        // 校验阶段进度：预检全量 MD5 耗时分钟到几十分钟级，必须让 Swift 轮询到 Phase="verify"。
+        // 槽位数 = 并发度：各活跃 worker 各占一槽，UI 同时看到 N 个文件及各自的字节进度
+        var slotCount = Math.Max(1, concurrentCount);
+        if (RepairVerifySlotFiles.Length != slotCount)
+        {
+            RepairVerifySlotFiles = new string[slotCount];
+            RepairVerifySlotDone = new long[slotCount];
+            RepairVerifySlotTotal = new long[slotCount];
+        }
+        Array.Fill(RepairVerifySlotFiles, "");
+        Array.Clear(RepairVerifySlotDone);
+        Array.Clear(RepairVerifySlotTotal);
         Interlocked.Exchange(ref RepairVerifyTotalBytes, entries.Sum(e => e.Size));
         Interlocked.Exchange(ref RepairVerifyDoneBytes, 0);
         RepairPhase = "verify";
@@ -299,34 +342,41 @@ public static class SdoV3Services
         // brokenFlags 按 manifest 下标记录，保持 toRepair 顺序与清单一致
         var brokenFlags = new bool[entries.Count];
         var verifyOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, concurrentCount), CancellationToken = repairCt };
+        var slotCounter = -1;
         await Parallel.ForEachAsync(Enumerable.Range(0, entries.Count), verifyOptions, async (entryIndex, ct) =>
         {
             var entry = entries[entryIndex];
-            RepairVerifyCurrentFile = entry.WindowsPath;
+            var slot = (int)(((uint)Interlocked.Increment(ref slotCounter)) % (uint)slotCount);
+            RepairVerifySlotFiles[slot] = entry.WindowsPath;
+            RepairVerifySlotTotal[slot] = entry.Size;
+            RepairVerifySlotDone[slot] = 0;
 
             var localPath = Path.Combine(gameDir, entry.LocalPath);
-            if (!File.Exists(localPath))
+            var broken = true;
+            try
             {
-                brokenFlags[entryIndex] = true;
+                if (!File.Exists(localPath))
+                {
+                    // 缺失即坏，无内容可读
+                }
+                else if (new FileInfo(localPath).Length != entry.Size)
+                {
+                    // 大小快筛已判坏
+                }
+                else if (await VerifyFileMd5WithProgressAsync(localPath, entry.Md5, slot, ct).ConfigureAwait(false))
+                {
+                    broken = false;
+                }
+                else
+                {
+                    Log.Information("SDO repair: MD5 不符, 加入修复 {Path}", entry.WindowsPath);
+                }
+            }
+            finally
+            {
+                brokenFlags[entryIndex] = broken;
                 Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
-                return;
             }
-
-            if (new FileInfo(localPath).Length != entry.Size)
-            {
-                brokenFlags[entryIndex] = true;
-                Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
-                return;
-            }
-
-            if (!string.Equals(
-                    await GamePatch.Integrity.GameIntegrityChecker.GetFileMd5Hash(localPath, ct).ConfigureAwait(false),
-                    entry.Md5, StringComparison.OrdinalIgnoreCase))
-            {
-                Log.Information("SDO repair: MD5 不符, 加入修复 {Path}", entry.WindowsPath);
-                brokenFlags[entryIndex] = true;
-            }
-            Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
         }).ConfigureAwait(false);
 
         var toRepair = new List<ListEntry>();
@@ -334,8 +384,11 @@ public static class SdoV3Services
             if (brokenFlags[i])
                 toRepair.Add(entries[i]);
 
-        // 切下载阶段：清校验计数，接回原 RepairDoneBytes/TotalBytes 管道
+        // 切下载阶段：清校验槽位与计数，接回原 RepairDoneBytes/TotalBytes 管道
         RepairPhase = "download";
+        Array.Fill(RepairVerifySlotFiles, "");
+        Array.Clear(RepairVerifySlotDone);
+        Array.Clear(RepairVerifySlotTotal);
         Interlocked.Exchange(ref RepairVerifyDoneBytes, 0);
         Interlocked.Exchange(ref RepairVerifyTotalBytes, 0);
 
@@ -448,7 +501,6 @@ public static class SdoV3Services
 
         Interlocked.Exchange(ref RepairDoneBytes, totalBytes);
         RepairPhase = "idle";
-        RepairVerifyCurrentFile = "";
         var state = failed == 0 ? "ok" : (repaired > 0 ? "partial" : "failed");
         Log.Information("SDO repair done: state={State} repaired={Repaired} failed={Failed}", state, repaired, failed);
         return new SdoRepairResult(state, repaired, failed, totalBytes, details.ToArray());
