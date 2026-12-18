@@ -345,7 +345,9 @@ public static class SdoV3Services
         var brokenFlags = new bool[entries.Count];
         var verifyOptions = new ParallelOptions { MaxDegreeOfParallelism = verifyConcurrency, CancellationToken = repairCt };
         var slotCounter = -1;
-        await Parallel.ForEachAsync(Enumerable.Range(0, entries.Count), verifyOptions, async (entryIndex, ct) =>
+        try
+        {
+            await Parallel.ForEachAsync(Enumerable.Range(0, entries.Count), verifyOptions, async (entryIndex, ct) =>
         {
             var entry = entries[entryIndex];
             var slot = (int)(((uint)Interlocked.Increment(ref slotCounter)) % (uint)slotCount);
@@ -380,6 +382,15 @@ public static class SdoV3Services
                 Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
             }
         }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 取消打在校验阶段（全量 MD5 分钟级，取消大概率落在这一段）：对齐下载阶段的 cancelled
+            // 语义——正常返回而不是让 TaskCanceledException 穿出导出层（否则 Swift 弹英文异常原文）
+            RepairPhase = "idle";
+            Log.Information("SDO repair cancelled during verify");
+            return new SdoRepairResult("cancelled", 0, 0, 0, []);
+        }
 
         var toRepair = new List<ListEntry>();
         for (var i = 0; i < entries.Count; i++)
