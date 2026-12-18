@@ -320,8 +320,10 @@ public static class SdoV3Services
         var gameDir = gamePath.FullName;
 
         // 校验阶段进度：预检全量 MD5 耗时分钟到几十分钟级，必须让 Swift 轮询到 Phase="verify"。
-        // 槽位数 = 并发度：各活跃 worker 各占一槽，UI 同时看到 N 个文件及各自的字节进度
-        var slotCount = Math.Max(1, concurrentCount);
+        // 校验并发与下载并发解耦：下载侧 Swift 传 Clamp(CPU 核数, 8, 16)（对齐官方 GameInstaller），
+        // 校验是纯读盘+算哈希，封顶 4 并发足够，槽位条数（=并发度）也不至于撑爆 UI
+        var verifyConcurrency = Math.Clamp(concurrentCount, 1, 4);
+        var slotCount = verifyConcurrency;
         if (RepairVerifySlotFiles.Length != slotCount)
         {
             RepairVerifySlotFiles = new string[slotCount];
@@ -341,7 +343,7 @@ public static class SdoV3Services
         // 并行校验（同下载阶段的并发度）：纯读盘+算哈希，SSD 上近线性提速；
         // brokenFlags 按 manifest 下标记录，保持 toRepair 顺序与清单一致
         var brokenFlags = new bool[entries.Count];
-        var verifyOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, concurrentCount), CancellationToken = repairCt };
+        var verifyOptions = new ParallelOptions { MaxDegreeOfParallelism = verifyConcurrency, CancellationToken = repairCt };
         var slotCounter = -1;
         await Parallel.ForEachAsync(Enumerable.Range(0, entries.Count), verifyOptions, async (entryIndex, ct) =>
         {
