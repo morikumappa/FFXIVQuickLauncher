@@ -46,10 +46,12 @@ public record SdoRepairResult(string State, int Repaired, int Failed, long Total
 
 public static class SdoV3Services
 {
-    private const string CDN_KEY = "EKUWRI5KXXAIDlQ0mBNLa7XkjU1JNFuL";
-    private const string V3_APP_ID = "100001900";
+    // P2-11：CDN_KEY / V3_APP_ID 去重——统一用 SdoInfos.CDN_KEY 与 SdoSignedDownloader.V3_APP_ID，
+    // 此处不再重复定义（原重复定义从未被引用，属于漂移隐患）
     // 修复预检对大小相符的小文件追加 MD5 校验的尺寸上限（≤16MB 清单合计仅 53 MB，读盘成本可忽略）
     private const long REPAIR_MD5_SIZE_LIMIT = 16L * 1024 * 1024;
+    // P2-10：修复单文件下载重试次数（指数退避 500ms/1s）
+    private const int REPAIR_ATTEMPT_COUNT = 3;
 
     private static readonly HttpClient client = new(new HttpClientHandler { UseCookies = false });
 
@@ -306,6 +308,19 @@ public static class SdoV3Services
         }
 
         var totalBytes = toRepair.Sum(e => e.Size);
+
+        // P2-8：修复磁盘预检，按待修复总字节 + 1 GB 余量，不足时提前失败
+        var repairRoot = Path.GetPathRoot(Path.GetFullPath(gameDir));
+        if (!string.IsNullOrEmpty(repairRoot))
+        {
+            var freeBytes = new DriveInfo(repairRoot).AvailableFreeSpace;
+            if (freeBytes < totalBytes + 1_000_000_000)
+            {
+                Log.Warning("SDO repair: 磁盘空间不足, 可用 {Free} 字节, 需约 {Need} 字节", freeBytes, totalBytes + 1_000_000_000);
+                return new SdoRepairResult("disk-full", 0, 0, totalBytes, []);
+            }
+        }
+
         Interlocked.Exchange(ref RepairTotalBytes, totalBytes);
         Interlocked.Exchange(ref RepairDoneBytes, 0);
         Log.Information("SDO repair: {Count} files, {Bytes} bytes to download (dataVersion={Version})", toRepair.Count, totalBytes, dataVersion);
@@ -328,18 +343,42 @@ public static class SdoV3Services
                 Log.Information("SDO repair url: {Url}", url);
                 Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
 
-                // 去重：签名下载核心走 SdoSignedDownloader.DownloadSignedFileAsync（MD5 校验+原子替换内建）
-                var url2 = url;
-                await GamePatch.Patching.SdoFileDownload.SdoSignedDownloader.DownloadSignedFileAsync(
-                    client, url2, localPath, entry.Md5, entry.Size,
-                    onBytesRead: read =>
+                // P2-10：单文件重试（指数退避），网络抖动一次就标 failed 太脆。
+                // 注意重试会让 RepairDoneBytes 有少量重复累加（进度条可能回跳/超读），不影响结果正确性
+                var attempt = 1;
+                while (true)
+                {
+                    try
                     {
-                        var done = Interlocked.Add(ref doneBytes, read);
-                        Interlocked.Exchange(ref RepairDoneBytes, done);
-                    }, ct).ConfigureAwait(false);
+                        // 去重：签名下载核心走 SdoSignedDownloader.DownloadSignedFileAsync（MD5 校验+原子替换内建）
+                        await GamePatch.Patching.SdoFileDownload.SdoSignedDownloader.DownloadSignedFileAsync(
+                            client, url, localPath, entry.Md5, entry.Size,
+                            onBytesRead: read =>
+                            {
+                                var done = Interlocked.Add(ref doneBytes, read);
+                                Interlocked.Exchange(ref RepairDoneBytes, done);
+                            }, ct).ConfigureAwait(false);
+                        break;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (attempt < REPAIR_ATTEMPT_COUNT)
+                    {
+                        Log.Warning(ex, "SDO repair attempt {Attempt}/{Count} failed: {Path}", attempt, REPAIR_ATTEMPT_COUNT, entry.WindowsPath);
+                        await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), ct).ConfigureAwait(false);
+                        attempt++;
+                    }
+                }
 
                 Interlocked.Increment(ref repaired);
                 details.Add(new SdoRepairFileResult(entry.LocalPath, "replaced", entry.Size));
+            }
+            catch (OperationCanceledException)
+            {
+                // P2-10：取消不再计入 failed，直接上抛交给外层返回 cancelled
+                throw;
             }
             catch (Exception ex)
             {
@@ -456,6 +495,21 @@ public static class SdoV3Services
         });
 
         var patchPath = Directory.CreateDirectory(patchStorePath);
+
+        // P2-8：磁盘空间预检。增量包大小要逐跳拉清单才可知，这里用保守下限（10 GB）——
+        // 覆盖增量包 + 兜底全量下载（13 GB 级文件）的合理余量，不足时提前失败别让用户白等
+        var updateRoot = Path.GetPathRoot(Path.GetFullPath(gamePath.FullName));
+        if (!string.IsNullOrEmpty(updateRoot))
+        {
+            var freeBytes = new DriveInfo(updateRoot).AvailableFreeSpace;
+            const long minFreeBytes = 10L * 1024 * 1024 * 1024;
+            if (freeBytes < minFreeBytes)
+            {
+                Log.Warning("SDO V3 update: 磁盘空间不足, 可用 {Free} 字节, 预检下限 {Min} 字节", freeBytes, minFreeBytes);
+                return new SdoV3UpdateResult("disk-full", 0, 0, 0);
+            }
+        }
+
         try
         {
             await installer.InstallAsync(
