@@ -573,9 +573,18 @@ public static class SdoExports
         return result;
     });
 
-    /// <summary>修复进度轮询：{"Done":n,"Total":n}（字节）</summary>
+    /// <summary>修复进度轮询：{"Phase":"verify|download|idle","File":"…","Done":n,"Total":n}（字节）；
+    /// Phase=verify 时 Done/Total 为预检校验进度，File 为当前校验文件</summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameRepairProgress")]
-    public static nint TryGameRepairProgress() => Run(() => new SdoRepairProgress(Volatile.Read(ref SdoV3Services.RepairDoneBytes), Volatile.Read(ref SdoV3Services.RepairTotalBytes)));
+    public static nint TryGameRepairProgress() => Run(() =>
+    {
+        var phase = SdoV3Services.RepairPhase;
+        return phase == "verify"
+            ? new SdoRepairProgress(phase, SdoV3Services.RepairVerifyCurrentFile,
+                Volatile.Read(ref SdoV3Services.RepairVerifyDoneBytes), Volatile.Read(ref SdoV3Services.RepairVerifyTotalBytes))
+            : new SdoRepairProgress(phase, "",
+                Volatile.Read(ref SdoV3Services.RepairDoneBytes), Volatile.Read(ref SdoV3Services.RepairTotalBytes));
+    });
 
     /// <summary>取消进行中的修复/全量下载：进行中的连接尽快中断，已替换文件保留（幂等续传）。tryGameRepairFiles 返回 State="cancelled"</summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameRepairCancel")]

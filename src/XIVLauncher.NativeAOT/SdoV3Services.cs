@@ -36,8 +36,8 @@ public record SdoIntegrityProblem(string Path, string Kind, long ExpectedSize, l
 
 public record SdoIntegrityResult(string State, int TotalListed, int Checked, int Ok, SdoIntegrityProblem[] Problems);
 
-/// <summary>修复进度（字节）</summary>
-public record SdoRepairProgress(long Done, long Total);
+/// <summary>修复进度：Phase = verify（预检逐文件 MD5，File=当前文件）/ download（重下替换，File 空）</summary>
+public record SdoRepairProgress(string Phase, string File, long Done, long Total);
 
 /// <summary>单文件修复结果：Status = replaced（已重下替换）/ failed（下载或校验失败）/ missing-listed（清单缺失项无法定位）</summary>
 public record SdoRepairFileResult(string Path, string Status, long Size);
@@ -48,8 +48,9 @@ public static class SdoV3Services
 {
     // P2-11：CDN_KEY / V3_APP_ID 去重——统一用 SdoInfos.CDN_KEY 与 SdoSignedDownloader.V3_APP_ID，
     // 此处不再重复定义（原重复定义从未被引用，属于漂移隐患）
-    // 修复预检对大小相符的小文件追加 MD5 校验的尺寸上限（≤16MB 清单合计仅 53 MB，读盘成本可忽略）
-    private const long REPAIR_MD5_SIZE_LIMIT = 16L * 1024 * 1024;
+    // P0-3 曾对预检 MD5 设 16MB 上限（≤16MB 合计仅 53MB）；2026-12-19 用户决策：修复的完整性
+    // 优先于预检速度，上限取消——所有大小相符的文件一律 MD5，杜绝「大文件改内容不改大小」盲区
+    // （对齐 XIVLauncher-CN Windows 版 GameFileDownloader.VerifyFiles 的行为）。
     // P2-10：修复单文件下载重试次数（指数退避 500ms/1s）
     private const int REPAIR_ATTEMPT_COUNT = 3;
 
@@ -58,6 +59,15 @@ public static class SdoV3Services
     /// <summary>修复进度（跨导出轮询用）：DoneBytes / TotalBytes，volatile 长整型</summary>
     public static long RepairDoneBytes;
     public static long RepairTotalBytes;
+
+    /// <summary>校验阶段进度（预检逐文件 MD5 期间）：全量 MD5 会让预检从秒级变成分钟到几十分钟级，
+    /// 没有进度反馈用户会以为卡死。Done 在每个文件算完后推进。</summary>
+    public static long RepairVerifyDoneBytes;
+    public static long RepairVerifyTotalBytes;
+    /// <summary>当前文件（校验阶段）</summary>
+    public static volatile string RepairVerifyCurrentFile = "";
+    /// <summary>修复阶段：verify / download / idle。string 引用类型，volatile 保证跨导出可见</summary>
+    public static volatile string RepairPhase = "idle";
 
     /// <summary>修复/全量下载取消信号：tryGameRepairCancel 置位；每次 RepairFilesAsync 开头换新实例（CTS 取消后不可复用）</summary>
     public static CancellationTokenSource RepairCts = new();
@@ -277,35 +287,49 @@ public static class SdoV3Services
 
         var gameDir = gamePath.FullName;
 
-        // 找 mismatch（size 快校验；大小相符且 ≤16MB 的小文件追加 MD5 校验——所有 .ver 版本文件
-        // 恒为 20 字节，不做内容校验时「版本号写错但大小没变」永远修不了，增量规划读 ver 会死循环）
+        // 校验阶段进度：预检全量 MD5 耗时分钟到几十分钟级，必须让 Swift 轮询到 Phase="verify"
+        Interlocked.Exchange(ref RepairVerifyTotalBytes, entries.Sum(e => e.Size));
+        Interlocked.Exchange(ref RepairVerifyDoneBytes, 0);
+        RepairPhase = "verify";
+
+        // 找 mismatch：size 快筛；大小相符的文件一律追加 MD5 校验（2026-12-19 用户决策：完整性
+        // 优先于预检速度，取消 P0-3 的 16MB 上限）——所有 .ver 版本文件恒为 20 字节，「版本号写错
+        // 但大小没变」只有内容校验能抓；大文件同理，杜绝改内容不改大小的静默损坏漏检
         var toRepair = new List<ListEntry>();
         foreach (var entry in entries)
         {
             repairCt.ThrowIfCancellationRequested();
+            RepairVerifyCurrentFile = entry.WindowsPath;
 
             var localPath = Path.Combine(gameDir, entry.LocalPath);
             if (!File.Exists(localPath))
             {
                 toRepair.Add(entry);
+                Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
                 continue;
             }
 
             if (new FileInfo(localPath).Length != entry.Size)
             {
                 toRepair.Add(entry);
+                Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
                 continue;
             }
 
-            if (entry.Size <= REPAIR_MD5_SIZE_LIMIT &&
-                !string.Equals(
+            if (!string.Equals(
                     await GamePatch.Integrity.GameIntegrityChecker.GetFileMd5Hash(localPath, repairCt).ConfigureAwait(false),
                     entry.Md5, StringComparison.OrdinalIgnoreCase))
             {
-                Log.Information("SDO repair: 小文件 MD5 不符, 加入修复 {Path}", entry.WindowsPath);
+                Log.Information("SDO repair: MD5 不符, 加入修复 {Path}", entry.WindowsPath);
                 toRepair.Add(entry);
             }
+            Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
         }
+
+        // 切下载阶段：清校验计数，接回原 RepairDoneBytes/TotalBytes 管道
+        RepairPhase = "download";
+        Interlocked.Exchange(ref RepairVerifyDoneBytes, 0);
+        Interlocked.Exchange(ref RepairVerifyTotalBytes, 0);
 
         var totalBytes = toRepair.Sum(e => e.Size);
 
@@ -317,6 +341,7 @@ public static class SdoV3Services
             if (freeBytes < totalBytes + 1_000_000_000)
             {
                 Log.Warning("SDO repair: 磁盘空间不足, 可用 {Free} 字节, 需约 {Need} 字节", freeBytes, totalBytes + 1_000_000_000);
+                RepairPhase = "idle";
                 return new SdoRepairResult("disk-full", 0, 0, totalBytes, []);
             }
         }
@@ -392,6 +417,7 @@ public static class SdoV3Services
         catch (OperationCanceledException)
         {
             // 用户取消（tryGameRepairCancel）：进行中的连接已中断，已替换文件保留，幂等续传
+            RepairPhase = "idle";
             Interlocked.Exchange(ref RepairDoneBytes, doneBytes);
             Log.Information("SDO repair cancelled: repaired={Repaired} failed={Failed} doneBytes={Done}", repaired, failed, doneBytes);
             return new SdoRepairResult("cancelled", repaired, failed, doneBytes, details.ToArray());
@@ -413,6 +439,8 @@ public static class SdoV3Services
         catch (Exception ex) { Log.Warning(ex, "SDO repair: 创建 My Games 存档目录失败"); }
 
         Interlocked.Exchange(ref RepairDoneBytes, totalBytes);
+        RepairPhase = "idle";
+        RepairVerifyCurrentFile = "";
         var state = failed == 0 ? "ok" : (repaired > 0 ? "partial" : "failed");
         Log.Information("SDO repair done: state={State} repaired={Repaired} failed={Failed}", state, repaired, failed);
         return new SdoRepairResult(state, repaired, failed, totalBytes, details.ToArray());
