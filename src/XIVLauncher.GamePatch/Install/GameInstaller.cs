@@ -1,3 +1,7 @@
+// ⚠️ 死代码（mac）：仅 Windows 版国服启动器（XIVLauncher.Application）使用；
+// mac 的全新安装/修复走 XIVLauncher.NativeAOT/SdoV3Services。
+// 修改前请确认不会影响 Windows 路径，且不要把 mac 的安装换成这里。
+
 using Serilog;
 using XIVLauncher.GamePatch.Integrity;
 using XIVLauncher.GamePatch.Integrity.Models;

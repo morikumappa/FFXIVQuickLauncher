@@ -9,6 +9,9 @@ namespace XIVLauncher.GamePatch.Integrity;
 
 public static class GameIntegrityChecker
 {
+    // ⚠️ mac 死代码（P2-12）：CompareIntegrityAsync 仅 Windows 版国服启动器
+    // （XIVLauncher.Application）调用；mac 的检查走 XIVLauncher.NativeAOT/SdoV3Services.CheckIntegrityAsync。
+    // 本类的 GetFileMd5Hash / CollectFiles 是通用工具，mac 侧也在复用，请勿破坏。
     public static async Task<IntegrityCheckCompareOutcome> CompareIntegrityAsync
     (
         IProgress<IntegrityCheckProgress>? progress,

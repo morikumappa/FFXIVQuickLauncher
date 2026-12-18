@@ -1,3 +1,7 @@
+// ⚠️ 死代码（mac）：仅 Windows 版国服启动器（XIVLauncher.Application）使用；
+// mac 走 XIVLauncher.NativeAOT/SdoV3Services.RepairFilesAsync。
+// 修改前请确认不会影响 Windows 路径，且不要把 mac 的修复换成这里（下载器能力更弱）。
+
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Serilog;

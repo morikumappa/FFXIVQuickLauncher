@@ -412,7 +412,15 @@ public sealed class GamePatchInstaller : IDisposable
                 }
 
                 if (isFinalHop && (expectedTargetSize < 0 || string.IsNullOrWhiteSpace(expectedTargetMd5)))
-                    throw new InvalidDataException($"目标完整性清单缺少更新文件: {targetRelativePath}");
+                {
+                    // P2-7：最后一跳目标不在最新清单 = 该文件在新版被删除。跳过并登记，不让整个更新
+                    // 失败，也不擅自删文件（多余文件交给「修复游戏文件」处理）
+                    Log.Warning("[V3Patch] 目标不在最新清单, 跳过差分 {Path}", targetRelativePath);
+                    reachedTargetFiles.TryAdd(gameRelativePath, 0);
+                    Interlocked.Increment(ref state.Applied);
+                    ReportApplyProgress($"正在安装更新文件{packagePhaseSuffix}", targetRelativePath, 0, true);
+                    return;
+                }
 
                 var isVersionFile    = gameRelativePath.EndsWith(".ver", StringComparison.OrdinalIgnoreCase);
                 var isSmallFile      = expectedTargetSize is >= 0 and < SMALL_FILE_MD5_THRESHOLD;
