@@ -57,8 +57,9 @@ public static class SdoSignedDownloader
         ThrottleWatch.Restart();
     }
 
-    /// <summary>全局令牌桶：按累计字节对齐到限速应耗时间，超速则统一等待（对全部连接公平）</summary>
-    private static async Task ThrottleAsync(int bytes, CancellationToken ct)
+    /// <summary>全局令牌桶：按累计字节对齐到限速应耗时间，超速则统一等待（对全部连接公平）。
+    /// public：增量包下载 / 兜底全量下载的读循环也走它（P1-4 限速贯通）</summary>
+    public static async Task ThrottleAsync(int bytes, CancellationToken ct)
     {
         if (Volatile.Read(ref SpeedLimitBytesPerSecond) <= 0) return;
         var total = Interlocked.Add(ref ThrottleBytes, bytes);

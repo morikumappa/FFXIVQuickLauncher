@@ -859,6 +859,8 @@ public sealed class GamePatchInstaller : IDisposable
                         hash.AppendData(buffer.AsSpan(0, read));
                         fileDownloaded += read;
                         reportProgress(read);
+                        // 限速贯通（P1-4）：增量包下载走全局令牌桶
+                        await Patching.SdoFileDownload.SdoSignedDownloader.ThrottleAsync(read, cancellationToken).ConfigureAwait(false);
                     }
 
                     await target.FlushAsync(cancellationToken).ConfigureAwait(false);

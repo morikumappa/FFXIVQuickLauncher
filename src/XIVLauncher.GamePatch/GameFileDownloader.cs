@@ -266,6 +266,8 @@ public class GameFileDownloader : IDisposable
                         fileDownloadedBytes += read;
                         var totalDownloaded = Interlocked.Add(ref progressState.Downloaded, read);
                         ReportInstallProgress(targetIndex, fileDownloadedBytes, expectedSize, totalDownloaded, progressState.Total, InstallTaskState.Downloading);
+                        // 限速贯通（P1-4）：兜底全量下载走全局令牌桶
+                        await Patching.SdoFileDownload.SdoSignedDownloader.ThrottleAsync(read, cancellationToken).ConfigureAwait(false);
                     }
 
                     await sink.FlushAsync(cancellationToken).ConfigureAwait(false);
