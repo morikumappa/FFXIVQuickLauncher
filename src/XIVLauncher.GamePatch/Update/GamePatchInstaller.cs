@@ -419,7 +419,10 @@ public sealed class GamePatchInstaller : IDisposable
                 var isSmallOrVersion = isSmallFile || isVersionFile;
                 var isLargeFile      = expectedTargetSize >= LARGE_FILE_THRESHOLD;
                 var allowInPlace     = !isSmallOrVersion && fileExists;
-                var computeMd5       = isFinalHop        && isSmallOrVersion;
+                // P1-5：最终 hop 的 MD5 校验放宽到 ≤64MB（覆盖全部 .index/.index2/.dll/.ver；
+                // shim 原位与重建两条路都走同一输出管线，digest 都会算）。GB 级 .dat0/.bk2 保持
+                // 大小 + xdelta 窗口校验，不做全量 MD5。
+                var computeMd5       = isFinalHop        && (isVersionFile || expectedTargetSize is >= 0 and < MD5_COMPUTE_THRESHOLD);
                 // 中间跳的差分产物是中间版本，大小与最新清单必然不同：合并校验不能用最新清单口径
                 var verifyAgainstManifest = isFinalHop;
 
@@ -1021,6 +1024,8 @@ public sealed class GamePatchInstaller : IDisposable
     private const int    MAX_CONCURRENT_MERGES            = 4;
     private const long   SMALL_FILE_MD5_THRESHOLD         = 16L * 1024 * 1024;
     private const long   LARGE_FILE_THRESHOLD             = 64L * 1024 * 1024;
+    // P1-5：最终 hop 产物做 MD5 校验的尺寸上限（原位与重建两路 shim 都会算 digest）
+    private const long   MD5_COMPUTE_THRESHOLD            = 64L * 1024 * 1024;
     private const long   FREE_SPACE_RESERVE_BYTES         = 64L * 1024 * 1024;
     private const string TEMP_EXTENSION                   = ".tmp";
     private const string USER_AGENT                       = "FF14v3autopatch";
