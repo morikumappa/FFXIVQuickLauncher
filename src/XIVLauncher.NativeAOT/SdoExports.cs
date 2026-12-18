@@ -575,23 +575,25 @@ public static class SdoExports
     });
 
     /// <summary>修复进度轮询：{"Phase":"verify|download|idle","Done":n,"Total":n,"Slots":[{"File":"…","Done":n,"Total":n},…]}；
-    /// Phase=verify 时 Done/Total 为预检校验总进度，Slots 为各并发槽正在校验的文件及单文件字节进度</summary>
+    /// Done/Total 为当前阶段总进度，Slots 为各并发槽正在校验/下载的文件及单文件字节进度（两阶段同构）</summary>
     [UnmanagedCallersOnly(EntryPoint = "tryGameRepairProgress")]
     public static nint TryGameRepairProgress() => Run(() =>
     {
         var phase = SdoV3Services.RepairPhase;
-        if (phase != "verify")
-            return new SdoRepairProgress(phase,
-                Volatile.Read(ref SdoV3Services.RepairDoneBytes), Volatile.Read(ref SdoV3Services.RepairTotalBytes), null);
+        var done = phase == "verify"
+            ? Volatile.Read(ref SdoV3Services.RepairVerifyDoneBytes)
+            : Volatile.Read(ref SdoV3Services.RepairDoneBytes);
+        var total = phase == "verify"
+            ? Volatile.Read(ref SdoV3Services.RepairVerifyTotalBytes)
+            : Volatile.Read(ref SdoV3Services.RepairTotalBytes);
 
-        var slotCount = SdoV3Services.RepairVerifySlotFiles.Length;
+        var slotCount = SdoV3Services.RepairSlotFiles.Length;
         var slots = new SdoVerifySlot[slotCount];
         for (var i = 0; i < slotCount; i++)
-            slots[i] = new SdoVerifySlot(SdoV3Services.RepairVerifySlotFiles[i] ?? "",
-                Volatile.Read(ref SdoV3Services.RepairVerifySlotDone[i]),
-                Volatile.Read(ref SdoV3Services.RepairVerifySlotTotal[i]));
-        return new SdoRepairProgress(phase,
-            Volatile.Read(ref SdoV3Services.RepairVerifyDoneBytes), Volatile.Read(ref SdoV3Services.RepairVerifyTotalBytes), slots);
+            slots[i] = new SdoVerifySlot(SdoV3Services.RepairSlotFiles[i] ?? "",
+                Volatile.Read(ref SdoV3Services.RepairSlotDone[i]),
+                Volatile.Read(ref SdoV3Services.RepairSlotTotal[i]));
+        return new SdoRepairProgress(phase, done, total, slots);
     });
 
     /// <summary>取消进行中的修复/全量下载：进行中的连接尽快中断，已替换文件保留（幂等续传）。tryGameRepairFiles 返回 State="cancelled"</summary>

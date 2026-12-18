@@ -67,11 +67,12 @@ public static class SdoV3Services
     /// 没有进度反馈用户会以为卡死。Done 在每个文件算完后推进。</summary>
     public static long RepairVerifyDoneBytes;
     public static long RepairVerifyTotalBytes;
-    /// <summary>校验槽位：每槽显示一个正在校验的文件。写者=对应 worker（独占槽），导出线程只读（显示用，读竞态无害）。
-    /// 槽位分配 = Interlocked 递增计数 % 槽数，活跃 worker 数 ≤ 槽数时各占一槽互不覆盖</summary>
-    public static string[] RepairVerifySlotFiles = [];
-    public static long[] RepairVerifySlotDone = [];
-    public static long[] RepairVerifySlotTotal = [];
+    /// <summary>修复槽位：校验阶段与下载阶段共用，每槽显示一个正在处理的文件（文件名/已处理字节/总字节）。
+    /// 写者=对应 worker（独占槽），导出线程只读（显示用，读竞态无害）。槽位分配 = Interlocked 递增计数 % 槽数，
+    /// 活跃 worker 数 ≤ 槽数时各占一槽互不覆盖。校验槽数封顶 4，下载槽数=文件并发（8-16）</summary>
+    public static string[] RepairSlotFiles = [];
+    public static long[] RepairSlotDone = [];
+    public static long[] RepairSlotTotal = [];
     /// <summary>修复阶段：verify / download / idle。string 引用类型，volatile 保证跨导出可见</summary>
     public static volatile string RepairPhase = "idle";
 
@@ -120,14 +121,14 @@ public static class SdoV3Services
             while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
             {
                 md5.AppendData(buffer, 0, read);
-                RepairVerifySlotDone[slot] += read;
+                RepairSlotDone[slot] += read;
             }
         }
         finally
         {
             System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
         }
-        RepairVerifySlotDone[slot] = RepairVerifySlotTotal[slot];
+        RepairSlotDone[slot] = RepairSlotTotal[slot];
         return string.Equals(Convert.ToHexString(md5.GetHashAndReset()), expectedMd5, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -349,15 +350,15 @@ public static class SdoV3Services
         // 校验是纯读盘+算哈希，封顶 4 并发足够，槽位条数（=并发度）也不至于撑爆 UI
         var verifyConcurrency = Math.Clamp(concurrentCount, 1, 4);
         var slotCount = verifyConcurrency;
-        if (RepairVerifySlotFiles.Length != slotCount)
+        if (RepairSlotFiles.Length != slotCount)
         {
-            RepairVerifySlotFiles = new string[slotCount];
-            RepairVerifySlotDone = new long[slotCount];
-            RepairVerifySlotTotal = new long[slotCount];
+            RepairSlotFiles = new string[slotCount];
+            RepairSlotDone = new long[slotCount];
+            RepairSlotTotal = new long[slotCount];
         }
-        Array.Fill(RepairVerifySlotFiles, "");
-        Array.Clear(RepairVerifySlotDone);
-        Array.Clear(RepairVerifySlotTotal);
+        Array.Fill(RepairSlotFiles, "");
+        Array.Clear(RepairSlotDone);
+        Array.Clear(RepairSlotTotal);
         Interlocked.Exchange(ref RepairVerifyTotalBytes, entries.Sum(e => e.Size));
         Interlocked.Exchange(ref RepairVerifyDoneBytes, 0);
         RepairPhase = "verify";
@@ -376,9 +377,9 @@ public static class SdoV3Services
         {
             var entry = entries[entryIndex];
             var slot = (int)(((uint)Interlocked.Increment(ref slotCounter)) % (uint)slotCount);
-            RepairVerifySlotFiles[slot] = entry.WindowsPath;
-            RepairVerifySlotTotal[slot] = entry.Size;
-            RepairVerifySlotDone[slot] = 0;
+            RepairSlotFiles[slot] = entry.WindowsPath;
+            RepairSlotTotal[slot] = entry.Size;
+            RepairSlotDone[slot] = 0;
 
             var localPath = Path.Combine(gameDir, entry.LocalPath);
             var broken = true;
@@ -422,11 +423,18 @@ public static class SdoV3Services
             if (brokenFlags[i])
                 toRepair.Add(entries[i]);
 
-        // 切下载阶段：清校验槽位与计数，接回原 RepairDoneBytes/TotalBytes 管道
+        // 切下载阶段：槽位数改为文件并发（8-16），清空后由下载 worker 接管，接回原 RepairDoneBytes/TotalBytes 管道
         RepairPhase = "download";
-        Array.Fill(RepairVerifySlotFiles, "");
-        Array.Clear(RepairVerifySlotDone);
-        Array.Clear(RepairVerifySlotTotal);
+        var downloadSlotCount = Math.Max(1, concurrentCount);
+        if (RepairSlotFiles.Length != downloadSlotCount)
+        {
+            RepairSlotFiles = new string[downloadSlotCount];
+            RepairSlotDone = new long[downloadSlotCount];
+            RepairSlotTotal = new long[downloadSlotCount];
+        }
+        Array.Fill(RepairSlotFiles, "");
+        Array.Clear(RepairSlotDone);
+        Array.Clear(RepairSlotTotal);
         Interlocked.Exchange(ref RepairVerifyDoneBytes, 0);
         Interlocked.Exchange(ref RepairVerifyTotalBytes, 0);
 
@@ -458,10 +466,17 @@ public static class SdoV3Services
         var doneBytes = 0L;
 
         var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, concurrentCount), CancellationToken = repairCt };
+        var downloadSlotCounter = -1;
         try
         {
             await Parallel.ForEachAsync(toRepair, options, async (entry, ct) =>
         {
+            // 槽位独占：活跃 worker 数 ≤ 槽数（=并发度），各 worker 稳定持有各自槽位
+            var slot = (int)(((uint)Interlocked.Increment(ref downloadSlotCounter)) % (uint)downloadSlotCount);
+            RepairSlotFiles[slot] = entry.WindowsPath;
+            RepairSlotTotal[slot] = entry.Size;
+            RepairSlotDone[slot] = 0;
+
             var localPath = Path.Combine(gameDir, entry.LocalPath);
             var tmpPath   = localPath + ".tmp";
             try
@@ -477,6 +492,7 @@ public static class SdoV3Services
                 {
                     try
                     {
+                        RepairSlotDone[slot] = 0; // 重试清零单文件进度
                         // 去重：签名下载核心走 SdoSignedDownloader.DownloadSignedFileAsync（MD5 校验+原子替换内建）
                         await GamePatch.Patching.SdoFileDownload.SdoSignedDownloader.DownloadSignedFileAsync(
                             client, url, localPath, entry.Md5, entry.Size,
@@ -484,6 +500,7 @@ public static class SdoV3Services
                             {
                                 var done = Interlocked.Add(ref doneBytes, read);
                                 Interlocked.Exchange(ref RepairDoneBytes, done);
+                                RepairSlotDone[slot] += read; // 单文件字节进度，slot 本 worker 独占写
                             }, ct).ConfigureAwait(false);
                         break;
                     }
@@ -513,6 +530,11 @@ public static class SdoV3Services
                 Log.Warning(ex, "SDO repair failed: {Path}", entry.WindowsPath);
                 details.Add(new SdoRepairFileResult(entry.LocalPath, "failed", entry.Size));
                 try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { /* 清理失败忽略 */ }
+            }
+            finally
+            {
+                // 槽位收尾：充满表示该文件已处理完（UI 按 Done<Total 只显示活跃中的条目）
+                RepairSlotDone[slot] = RepairSlotTotal[slot];
             }
         }).ConfigureAwait(false);
         }
