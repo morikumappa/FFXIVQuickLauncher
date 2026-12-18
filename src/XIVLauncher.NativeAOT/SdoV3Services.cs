@@ -376,12 +376,21 @@ public static class SdoV3Services
         if (plan == null)
             return new SdoV3UpdateResult("up-to-date", 0, 0, 0);
 
-        // xdelta shim dylib 部署在 AppSupport/XIV on Mac CN/lib/（VCDIFFClient 从所在目录解析库文件）
-        var shimLibDir = Path.Combine(CnPaths.ApplicationSupport, "lib");
-        var shimPath = Path.Combine(shimLibDir,
-            OperatingSystem.IsWindows() ? "xivlauncher_xdelta_shim.dll" : "libxivlauncher_xdelta_shim.dylib");
+        // xdelta shim dylib 解析顺序：AppSupport/lib（手动部署覆盖）→ app 包内 Frameworks/
+        // （构建阶段 Embed Libraries 复制并签名）→ AppContext.BaseDirectory（开发期回退）。
+        var shimFileName = OperatingSystem.IsWindows()
+                               ? "xivlauncher_xdelta_shim.dll"
+                               : "libxivlauncher_xdelta_shim.dylib";
+        var executableDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        var shimCandidates = new[]
+        {
+            Path.Combine(CnPaths.ApplicationSupport, "lib", shimFileName),
+            Path.Combine(executableDir, "..", "Frameworks", shimFileName),
+            Path.Combine(AppContext.BaseDirectory, shimFileName),
+        };
 
-        if (!File.Exists(shimPath))
+        var shimPath = shimCandidates.FirstOrDefault(File.Exists);
+        if (shimPath == null)
             return new SdoV3UpdateResult("shim-missing", 0, 0, 0);
 
         using var installer = new GamePatchInstaller();
