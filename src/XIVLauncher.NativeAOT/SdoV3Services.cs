@@ -48,6 +48,8 @@ public static class SdoV3Services
 {
     private const string CDN_KEY = "EKUWRI5KXXAIDlQ0mBNLa7XkjU1JNFuL";
     private const string V3_APP_ID = "100001900";
+    // 修复预检对大小相符的小文件追加 MD5 校验的尺寸上限（≤16MB 清单合计仅 53 MB，读盘成本可忽略）
+    private const long REPAIR_MD5_SIZE_LIMIT = 16L * 1024 * 1024;
 
     private static readonly HttpClient client = new(new HttpClientHandler { UseCookies = false });
 
@@ -246,18 +248,34 @@ public static class SdoV3Services
 
         var gameDir = gamePath.FullName;
 
-        // 找 mismatch（size 快校验；md5 在下载后统一比对，此处不重复读盘）
+        // 找 mismatch（size 快校验；大小相符且 ≤16MB 的小文件追加 MD5 校验——所有 .ver 版本文件
+        // 恒为 20 字节，不做内容校验时「版本号写错但大小没变」永远修不了，增量规划读 ver 会死循环）
         var toRepair = new List<ListEntry>();
         foreach (var entry in entries)
         {
+            repairCt.ThrowIfCancellationRequested();
+
             var localPath = Path.Combine(gameDir, entry.LocalPath);
             if (!File.Exists(localPath))
             {
                 toRepair.Add(entry);
                 continue;
             }
+
             if (new FileInfo(localPath).Length != entry.Size)
+            {
                 toRepair.Add(entry);
+                continue;
+            }
+
+            if (entry.Size <= REPAIR_MD5_SIZE_LIMIT &&
+                !string.Equals(
+                    await GamePatch.Integrity.GameIntegrityChecker.GetFileMd5Hash(localPath, repairCt).ConfigureAwait(false),
+                    entry.Md5, StringComparison.OrdinalIgnoreCase))
+            {
+                Log.Information("SDO repair: 小文件 MD5 不符, 加入修复 {Path}", entry.WindowsPath);
+                toRepair.Add(entry);
+            }
         }
 
         var totalBytes = toRepair.Sum(e => e.Size);
