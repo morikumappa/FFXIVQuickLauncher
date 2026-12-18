@@ -35,6 +35,9 @@ public sealed class GamePatchInstaller : IDisposable
     public GamePatchInstaller() =>
         client.DefaultRequestHeaders.UserAgent.ParseAdd(USER_AGENT);
 
+    /// <summary>本轮已完整应用（含 .ver 推进）的更新包数（P0-2：取消时上报已完成进度）</summary>
+    public int CompletedPackageCount { get; private set; }
+
     public void Dispose() =>
         client.Dispose();
 
@@ -114,10 +117,18 @@ public sealed class GamePatchInstaller : IDisposable
 
             var packageDirectory = Path.Combine(packageRoot, packageName);
             Directory.CreateDirectory(packageDirectory);
+            var packageDoneMarker = keepPatches ? packageDirectory + ".done" : null;
 
             var packagePhaseSuffix = plan.Packages.Count > 1 ?
                                          $"（更新包 {packageIndex + 1}/{plan.Packages.Count}）" :
                                          string.Empty;
+
+            // 续跑（P0-2）：标记只在包尾（.ver 已推进）写，存在即说明该包上轮已完整应用，跳过安全
+            if (packageDoneMarker != null && File.Exists(packageDoneMarker))
+            {
+                Log.Information("[V3Patch] 更新包上轮已完成, 续跑跳过 {PackageName}", packageName);
+                continue;
+            }
 
             Log.Information
             (
@@ -272,8 +283,11 @@ public sealed class GamePatchInstaller : IDisposable
                 deltaSources[deltaIndex] = source;
             }
 
-            var applyTotal          = deltaMap.Count;
-            var verifyExistingFiles = state.ReusedPackageFileCount > 0;
+            var applyTotal = deltaMap.Count;
+            // P0-2：预检比对的是最新清单 MD5，干净路径下中间跳产物不可能命中，恒开会白读盘；
+            // 检测到续跑痕迹（复用了上轮留下的包文件，或 patchstore 里有完成标记）才值得预检
+            var verifyExistingFiles = state.ReusedPackageFileCount > 0 ||
+                                      Directory.EnumerateFiles(packageRoot, "*.done").Any();
 
             Log.Information("[V3Patch] 更新包差分索引解析完成, 差分数 {DeltaCount}, 压缩包数 {ArchiveCount}", applyTotal,          packageFiles.Length);
             Log.Information("[V3Patch] 目标文件预检 {PrecheckTargetFiles}, 包 {PackageName}",      verifyExistingFiles, packageName);
@@ -311,6 +325,13 @@ public sealed class GamePatchInstaller : IDisposable
                 Log.Information("[V3Patch] 删除更新包缓存 {PackageDirectory}", packageDirectory);
                 Directory.Delete(packageDirectory, true);
             }
+            else
+            {
+                // 续跑标记（P0-2）：.ver 已随本包最后应用的版本文件推进，写标记后重跑可整包跳过
+                await File.WriteAllTextAsync(packageDoneMarker!, string.Empty, cancellationToken).ConfigureAwait(false);
+            }
+
+            CompletedPackageCount++;
 
             Log.Information("[V3Patch] 更新包处理完成 {PackageName}", packageName);
 
