@@ -294,37 +294,45 @@ public static class SdoV3Services
 
         // 找 mismatch：size 快筛；大小相符的文件一律追加 MD5 校验（2026-12-19 用户决策：完整性
         // 优先于预检速度，取消 P0-3 的 16MB 上限）——所有 .ver 版本文件恒为 20 字节，「版本号写错
-        // 但大小没变」只有内容校验能抓；大文件同理，杜绝改内容不改大小的静默损坏漏检
-        var toRepair = new List<ListEntry>();
-        foreach (var entry in entries)
+        // 但大小没变」只有内容校验能抓；大文件同理，杜绝改内容不改大小的静默损坏漏检。
+        // 并行校验（同下载阶段的并发度）：纯读盘+算哈希，SSD 上近线性提速；
+        // brokenFlags 按 manifest 下标记录，保持 toRepair 顺序与清单一致
+        var brokenFlags = new bool[entries.Count];
+        var verifyOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, concurrentCount), CancellationToken = repairCt };
+        await Parallel.ForEachAsync(Enumerable.Range(0, entries.Count), verifyOptions, async (entryIndex, ct) =>
         {
-            repairCt.ThrowIfCancellationRequested();
+            var entry = entries[entryIndex];
             RepairVerifyCurrentFile = entry.WindowsPath;
 
             var localPath = Path.Combine(gameDir, entry.LocalPath);
             if (!File.Exists(localPath))
             {
-                toRepair.Add(entry);
+                brokenFlags[entryIndex] = true;
                 Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
-                continue;
+                return;
             }
 
             if (new FileInfo(localPath).Length != entry.Size)
             {
-                toRepair.Add(entry);
+                brokenFlags[entryIndex] = true;
                 Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
-                continue;
+                return;
             }
 
             if (!string.Equals(
-                    await GamePatch.Integrity.GameIntegrityChecker.GetFileMd5Hash(localPath, repairCt).ConfigureAwait(false),
+                    await GamePatch.Integrity.GameIntegrityChecker.GetFileMd5Hash(localPath, ct).ConfigureAwait(false),
                     entry.Md5, StringComparison.OrdinalIgnoreCase))
             {
                 Log.Information("SDO repair: MD5 不符, 加入修复 {Path}", entry.WindowsPath);
-                toRepair.Add(entry);
+                brokenFlags[entryIndex] = true;
             }
             Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
-        }
+        }).ConfigureAwait(false);
+
+        var toRepair = new List<ListEntry>();
+        for (var i = 0; i < entries.Count; i++)
+            if (brokenFlags[i])
+                toRepair.Add(entries[i]);
 
         // 切下载阶段：清校验计数，接回原 RepairDoneBytes/TotalBytes 管道
         RepairPhase = "download";
