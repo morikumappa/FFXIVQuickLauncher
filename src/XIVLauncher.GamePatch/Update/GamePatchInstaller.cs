@@ -399,6 +399,8 @@ public sealed class GamePatchInstaller : IDisposable
                 var isLargeFile      = expectedTargetSize >= LARGE_FILE_THRESHOLD;
                 var allowInPlace     = !isSmallOrVersion && fileExists;
                 var computeMd5       = isFinalHop        && isSmallOrVersion;
+                // 中间跳的差分产物是中间版本，大小与最新清单必然不同：合并校验不能用最新清单口径
+                var verifyAgainstManifest = isFinalHop;
 
                 if (verifyExistingFiles && fileExists && isSmallOrVersion && !string.IsNullOrWhiteSpace(expectedTargetMd5))
                 {
@@ -423,6 +425,10 @@ public sealed class GamePatchInstaller : IDisposable
                 var fileProgress = new InlineProgress<double>
                     (fraction => ReportApplyProgress($"正在安装更新文件{packagePhaseSuffix}", targetRelativePath, fraction));
 
+                // 中间跳传 expectedSize=-1 会跳过桥内的 EnsureFreeSpace；非原位合并要新建完整文件，补一次空间检查
+                if (!verifyAgainstManifest && !fileExists && expectedTargetSize > 0)
+                    EnsureFreeSpaceForRebuild(targetPath, expectedTargetSize);
+
                 var gateHeld = false;
 
                 if (isLargeFile)
@@ -446,13 +452,24 @@ public sealed class GamePatchInstaller : IDisposable
                                                             targetPath,
                                                             archivePath,
                                                             entryName,
-                                                            expectedTargetSize,
+                                                            verifyAgainstManifest ?
+                                                                expectedTargetSize :
+                                                                -1L,
                                                             allowInPlace,
                                                             computeMd5,
                                                             fileProgress,
                                                             token
                                                         )
                                                         .ConfigureAwait(false);
+
+                        // 产物自校验放在内层 try 里：大小/摘要不符走 catch 的兜底全量下载，
+                        // 而不是让整个更新失败。中间跳没有最新清单口径，用 shim 统计的目标字节数自校验。
+                        if (applyResult.TotalTargetBytes > 0 &&
+                            new FileInfo(targetPath).Length != applyResult.TotalTargetBytes)
+                            throw new InvalidDataException($"V3 差分产物大小不匹配: {targetRelativePath}");
+
+                        if (computeMd5 && !VCDIFFDigestMatches(applyResult, expectedTargetMd5))
+                            throw new InvalidDataException($"V3 差分产物校验失败: {targetRelativePath}");
                     }
                     catch (Exception ex) when
                         (!token.IsCancellationRequested &&
@@ -461,6 +478,7 @@ public sealed class GamePatchInstaller : IDisposable
                     {
                         Interlocked.Add(ref state.MergeTicks, Stopwatch.GetTimestamp() - mergeStartTicks);
 
+                        // 注意：这里比对的是最新版清单 MD5——只有「上次兜底/更新已把文件拉到最新版」的文件才会命中
                         if (!string.IsNullOrWhiteSpace(expectedTargetMd5) &&
                             File.Exists(targetPath)                       &&
                             await IsFileValidAsync(targetPath, expectedTargetMd5, token).ConfigureAwait(false))
@@ -573,9 +591,6 @@ public sealed class GamePatchInstaller : IDisposable
                     }
 
                     Interlocked.Add(ref state.TotalWrittenBytes, applyResult.WrittenBytes);
-
-                    if (computeMd5 && !VCDIFFDigestMatches(applyResult, expectedTargetMd5))
-                        throw new InvalidDataException($"V3 差分产物校验失败: {targetRelativePath}");
 
                     var completed = Interlocked.Increment(ref state.Applied);
                     Log.Information
@@ -983,8 +998,30 @@ public sealed class GamePatchInstaller : IDisposable
     private const int    MAX_CONCURRENT_MERGES            = 4;
     private const long   SMALL_FILE_MD5_THRESHOLD         = 16L * 1024 * 1024;
     private const long   LARGE_FILE_THRESHOLD             = 64L * 1024 * 1024;
+    private const long   FREE_SPACE_RESERVE_BYTES         = 64L * 1024 * 1024;
     private const string TEMP_EXTENSION                   = ".tmp";
     private const string USER_AGENT                       = "FF14v3autopatch";
 
     #endregion
+
+    /// <summary>
+    /// 中间跳合并的空间预检（expectedSize=-1 时桥内 EnsureFreeSpace 被跳过，非原位合并需自行检查）。
+    /// 与 NativeXdeltaBridge.EnsureFreeSpace 同口径（预留 64 MB）。
+    /// </summary>
+    private static void EnsureFreeSpaceForRebuild
+    (
+        string targetPath,
+        long   expectedSize
+    )
+    {
+        var root = Path.GetPathRoot(Path.GetFullPath(targetPath));
+
+        if (string.IsNullOrEmpty(root))
+            return;
+
+        var available = new DriveInfo(root).AvailableFreeSpace;
+
+        if (available < expectedSize + FREE_SPACE_RESERVE_BYTES)
+            throw new IOException($"磁盘空间不足, 需要 {expectedSize + FREE_SPACE_RESERVE_BYTES} 字节, 可用 {available} 字节, 路径 {root}");
+    }
 }
