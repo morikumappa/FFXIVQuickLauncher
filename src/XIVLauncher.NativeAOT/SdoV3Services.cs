@@ -559,7 +559,10 @@ public static class SdoV3Services
 
         // 游戏存档根目录必须预先存在：缺了它客户端在大厅握手阶段卡死（2026-12-12 全新安装实测，补上空目录即恢复）。
         // 游戏自己只写这个目录里的文件、不会创建目录本身，官方安装器会建，V3 全量下载不会。
-        try { Directory.CreateDirectory(Path.Combine(gameDir, "My Games", "FINAL FANTASY XIV - A Realm Reborn")); }
+        // gameDir 是安装根目录而清单 LocalPath 自带 game/ 前缀，存档目录必须在 game/ 下
+        //（与 Swift 侧 Settings.gameConfigPath = game/My Games/... 一致）；
+        // 2026-12-19 发现原写法漏了 game 段，导致下载完成后根目录多出一个无人读取的 My Games
+        try { Directory.CreateDirectory(Path.Combine(gameDir, "game", "My Games", "FINAL FANTASY XIV - A Realm Reborn")); }
         catch (Exception ex) { Log.Warning(ex, "SDO repair: 创建 My Games 存档目录失败"); }
 
         Interlocked.Exchange(ref RepairDoneBytes, totalBytes);
