@@ -473,9 +473,18 @@ public sealed class GamePatchInstaller : IDisposable
                 var fileProgress = new InlineProgress<double>
                     (fraction => ReportApplyProgress($"正在安装更新文件{packagePhaseSuffix}", targetRelativePath, fraction));
 
-                // 中间跳传 expectedSize=-1 会跳过桥内的 EnsureFreeSpace；非原位合并要新建完整文件，补一次空间检查
-                if (!verifyAgainstManifest && !fileExists && expectedTargetSize > 0)
-                    EnsureFreeSpaceForRebuild(targetPath, expectedTargetSize);
+                // 复查 P1-3/P1-5：合并将走重建（非原位）时做空间预检——重建要写临时完整文件，
+                // 原位合并不需要额外空间。实际是否原位由 shim 决定：allow_in_place 且 !compute_md5
+                // 才原位（复查 §1.7），C# 侧按同一条件判定；尺寸取清单期望与现有文件长度的较大者
+                //（中间跳产物 ≠ 最新清单尺寸，这是保守上限，shim 实际产物可能更小）
+                var effectiveInPlace = fileExists && allowInPlace && !computeMd5;
+                if (!effectiveInPlace)
+                {
+                    var existingLen = fileExists ? new FileInfo(targetPath).Length : 0;
+                    var worstCase   = Math.Max(expectedTargetSize, existingLen);
+                    if (worstCase > 0)
+                        EnsureFreeSpaceForRebuild(targetPath, worstCase);
+                }
 
                 var gateHeld = false;
 
@@ -1075,23 +1084,13 @@ public sealed class GamePatchInstaller : IDisposable
     }
 
     /// <summary>
-    /// 中间跳合并的空间预检（expectedSize=-1 时桥内 EnsureFreeSpace 被跳过，非原位合并需自行检查）。
-    /// 与 NativeXdeltaBridge.EnsureFreeSpace 同口径（预留 64 MB）。
+    /// 重建（非原位）合并前的空间预检。复查 P1-3：挂载点查找统一走 UnixVolume
+    /// （Path.GetPathRoot 在 macOS 只返回 "/"，外置盘会错查系统卷）。
     /// </summary>
     private static void EnsureFreeSpaceForRebuild
     (
         string targetPath,
         long   expectedSize
     )
-    {
-        var root = Path.GetPathRoot(Path.GetFullPath(targetPath));
-
-        if (string.IsNullOrEmpty(root))
-            return;
-
-        var available = new DriveInfo(root).AvailableFreeSpace;
-
-        if (available < expectedSize + FREE_SPACE_RESERVE_BYTES)
-            throw new IOException($"磁盘空间不足, 需要 {expectedSize + FREE_SPACE_RESERVE_BYTES} 字节, 可用 {available} 字节, 路径 {root}");
-    }
+        => UnixVolume.EnsureFreeSpace(targetPath, expectedSize, FREE_SPACE_RESERVE_BYTES);
 }

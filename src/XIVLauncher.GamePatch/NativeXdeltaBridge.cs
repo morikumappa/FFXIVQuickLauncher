@@ -163,22 +163,14 @@ internal sealed class NativeXdeltaBridge : IDisposable
         return string.Equals(Convert.ToHexString(digest.AsSpan(0, MD5_SIZE)), expectedMd5, StringComparison.OrdinalIgnoreCase);
     }
 
+    // 复查 P1-3：挂载点查找统一走 UnixVolume（Path.GetPathRoot 在 macOS 只返回 "/"，
+    // 会错查系统卷造成外置盘误报空间不足/系统盘预检失效）
     private static void EnsureFreeSpace
     (
         string targetPath,
         long   expectedSize
     )
-    {
-        var root = Path.GetPathRoot(Path.GetFullPath(targetPath));
-
-        if (string.IsNullOrEmpty(root))
-            return;
-
-        var available = new DriveInfo(root).AvailableFreeSpace;
-
-        if (available < expectedSize + FREE_SPACE_RESERVE_BYTES)
-            throw new IOException($"磁盘空间不足, 需要 {expectedSize + FREE_SPACE_RESERVE_BYTES} 字节, 可用 {available} 字节, 路径 {root}");
-    }
+        => UnixVolume.EnsureFreeSpace(targetPath, expectedSize, FREE_SPACE_RESERVE_BYTES);
 
     private static void SafeDelete
     (
@@ -284,4 +276,59 @@ internal sealed class NativeXdeltaBridge : IDisposable
     private const double PROGRESS_EPSILON         = 0.001;
 
     #endregion
+}
+
+/// <summary>
+/// 按挂载点查找卷与磁盘空间预检（复查 P1-3）。Path.GetPathRoot 在 macOS 上只返回 "/"，
+/// 用它建 DriveInfo 会永远查系统卷——外置盘可用空间充足却误报不足、系统盘预检反而失效。
+/// 与 NativeAOT 侧 SdoV3Services.FindDriveForPath 同口径：保留根卷、排除 Windows 盘符形态、
+/// 前缀匹配要求分隔符边界、无匹配回退根卷。
+/// </summary>
+internal static class UnixVolume
+{
+    public static DriveInfo? FindDriveForPath(string path)
+    {
+        DriveInfo? best    = null;
+        var        bestLen = 0;
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!drive.IsReady)
+                    continue;
+                var name = drive.Name;
+                if (string.IsNullOrEmpty(name) || (name.Length == 2 && name[1] == ':'))
+                    continue;
+                var norm = name == "/"
+                    ? "/"
+                    : name.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (norm.Length == 0)
+                    continue;
+                var boundary = norm == "/" ? "/" : norm + "/";
+                if (!path.Equals(norm, StringComparison.OrdinalIgnoreCase) &&
+                    !path.StartsWith(boundary, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (norm.Length > bestLen)
+                {
+                    best    = drive;
+                    bestLen = norm.Length;
+                }
+            }
+            catch
+            {
+                // 热插拔卷枚举可能抛异常，跳过该卷
+            }
+        }
+        return best ?? new DriveInfo("/");
+    }
+
+    public static void EnsureFreeSpace(string targetPath, long expectedSize, long reserveBytes)
+    {
+        var drive   = FindDriveForPath(Path.GetFullPath(targetPath));
+        var volume  = drive?.Name ?? "/";
+        var available = drive?.AvailableFreeSpace ?? 0;
+
+        if (available < expectedSize + reserveBytes)
+            throw new IOException($"磁盘空间不足, 需要 {expectedSize + reserveBytes} 字节, 可用 {available} 字节, 卷 {volume}");
+    }
 }
