@@ -1123,6 +1123,9 @@ public sealed class GamePatchInstaller : IDisposable
     /// <summary>
     /// 重建（非原位）合并前的空间预检。复查 P1-3：挂载点查找统一走 UnixVolume
     /// （Path.GetPathRoot 在 macOS 只返回 "/"，外置盘会错查系统卷）。
+    /// 口径（复查 P2-7）：逐文件的保守预检，只看本文件的最坏重建尺寸（<paramref name="expectedSize"/>），
+    /// 不累计其他并发重建已写入的字节；极端多文件并发重建仍可能逼近写满。
+    /// 预检是前置检查而非预留，不满足时提前给出明确报错即可，不做跨文件记账。
     /// </summary>
     private static void EnsureFreeSpaceForRebuild
     (
