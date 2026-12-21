@@ -541,74 +541,87 @@ public static class SdoV3Services
                 RepairSlotTotal[slot] = entry.Size;
                 RepairSlotDone[slot] = 0;
 
-            var localPath = Path.Combine(gameDir, entry.LocalPath);
-            var tmpPath   = localPath + ".tmp";
-            try
-            {
-                var url = GetDownloadUrl(baseUrl, dataVersion, entry);
-                Log.Information("SDO repair url: {Url}", url);
-                Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
-
-                // P2-10：单文件重试（指数退避），网络抖动一次就标 failed 太脆。
-                // 复查 P2-12：attemptBytes 记录本尝试已计入的全局字节，重试前回退——
-                // 原实现重复累加会让总进度回跳/超读
-                var attempt = 1;
-                var attemptBytes = 0L;
-                while (true)
+                var localPath = Path.Combine(gameDir, entry.LocalPath);
+                var tmpPath   = localPath + ".tmp";
+                try
                 {
-                    try
-                    {
-                        RepairSlotDone[slot] = 0; // 重试清零单文件进度
-                        // 去重：签名下载核心走 SdoSignedDownloader.DownloadSignedFileAsync（MD5 校验+原子替换内建）
-                        await GamePatch.Patching.SdoFileDownload.SdoSignedDownloader.DownloadSignedFileAsync(
-                            client, url, localPath, entry.Md5, entry.Size,
-                            onBytesRead: read =>
-                            {
-                                Interlocked.Add(ref attemptBytes, read);
-                                var done = Interlocked.Add(ref doneBytes, read);
-                                Interlocked.Exchange(ref RepairDoneBytes, done);
-                                Interlocked.Add(ref RepairSlotDone[slot], read); // P2-12 原子累加；slot 本 worker 独占
-                            }, ct).ConfigureAwait(false);
-                        break;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex) when (attempt < REPAIR_ATTEMPT_COUNT)
-                    {
-                        Log.Warning(ex, "SDO repair attempt {Attempt}/{Count} failed: {Path}", attempt, REPAIR_ATTEMPT_COUNT, entry.WindowsPath);
-                        var rolledBack = Interlocked.Exchange(ref attemptBytes, 0);
-                        if (rolledBack > 0)
-                        {
-                            var done = Interlocked.Add(ref doneBytes, -rolledBack);
-                            Interlocked.Exchange(ref RepairDoneBytes, done);
-                        }
-                        await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), ct).ConfigureAwait(false);
-                        attempt++;
-                    }
-                }
+                    var url = GetDownloadUrl(baseUrl, dataVersion, entry);
+                    Log.Information("SDO repair url: {Url}", url);
+                    Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
 
-                Interlocked.Increment(ref repaired);
-                details.Add(new SdoRepairFileResult(entry.LocalPath, "replaced", entry.Size));
-            }
-            catch (OperationCanceledException)
-            {
-                // P2-10：取消不再计入 failed，直接上抛交给外层返回 cancelled
-                throw;
-            }
-            catch (Exception ex)
-            {
-                Interlocked.Increment(ref failed);
-                Log.Warning(ex, "SDO repair failed: {Path}", entry.WindowsPath);
-                details.Add(new SdoRepairFileResult(entry.LocalPath, "failed", entry.Size));
-                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { /* 清理失败忽略 */ }
-            }
-            finally
-            {
-                // 槽位收尾：充满表示该文件已处理完（UI 按 Done<Total 只显示活跃中的条目）
-                RepairSlotDone[slot] = RepairSlotTotal[slot];
-            }
+                    // P2-10：单文件重试（指数退避），网络抖动一次就标 failed 太脆。
+                    // 复查 P2-12：attemptBytes 记录本尝试已计入的全局字节，重试前回退——
+                    // 原实现重复累加会让总进度回跳/超读
+                    var attempt = 1;
+                    var attemptBytes = 0L;
+                    while (true)
+                    {
+                        try
+                        {
+                            RepairSlotDone[slot] = 0; // 重试清零单文件进度
+                            // 去重：签名下载核心走 SdoSignedDownloader.DownloadSignedFileAsync（MD5 校验+原子替换内建）
+                            await GamePatch.Patching.SdoFileDownload.SdoSignedDownloader.DownloadSignedFileAsync(
+                                client, url, localPath, entry.Md5, entry.Size,
+                                onBytesRead: read =>
+                                {
+                                    Interlocked.Add(ref attemptBytes, read);
+                                    var done = Interlocked.Add(ref doneBytes, read);
+                                    Interlocked.Exchange(ref RepairDoneBytes, done);
+                                    Interlocked.Add(ref RepairSlotDone[slot], read); // P2-12 原子累加；slot 本 worker 独占
+                                }, ct).ConfigureAwait(false);
+                            break;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex) when (attempt < REPAIR_ATTEMPT_COUNT)
+                        {
+                            Log.Warning(ex, "SDO repair attempt {Attempt}/{Count} failed: {Path}", attempt, REPAIR_ATTEMPT_COUNT, entry.WindowsPath);
+                            var rolledBack = Interlocked.Exchange(ref attemptBytes, 0);
+                            if (rolledBack > 0)
+                            {
+                                var done = Interlocked.Add(ref doneBytes, -rolledBack);
+                                Interlocked.Exchange(ref RepairDoneBytes, done);
+                            }
+                            await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), ct).ConfigureAwait(false);
+                            attempt++;
+                        }
+                        catch
+                        {
+                            // 复查 P2-9：最后一次重试失败不满足上面的 filter（attempt 已到上限），
+                            // 原实现直接落到外层记 failed，attemptBytes 没回退会让 doneBytes 虚高。
+                            // 回退本尝试已计入的字节后原样上抛，由外层统一记 failed
+                            var rolledBack = Interlocked.Exchange(ref attemptBytes, 0);
+                            if (rolledBack > 0)
+                            {
+                                var done = Interlocked.Add(ref doneBytes, -rolledBack);
+                                Interlocked.Exchange(ref RepairDoneBytes, done);
+                            }
+                            throw;
+                        }
+                    }
+
+                    Interlocked.Increment(ref repaired);
+                    details.Add(new SdoRepairFileResult(entry.LocalPath, "replaced", entry.Size));
+                }
+                catch (OperationCanceledException)
+                {
+                    // P2-10：取消不再计入 failed，直接上抛交给外层返回 cancelled
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Interlocked.Increment(ref failed);
+                    Log.Warning(ex, "SDO repair failed: {Path}", entry.WindowsPath);
+                    details.Add(new SdoRepairFileResult(entry.LocalPath, "failed", entry.Size));
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { /* 清理失败忽略 */ }
+                }
+                finally
+                {
+                    // 槽位收尾：充满表示该文件已处理完（UI 按 Done<Total 只显示活跃中的条目）
+                    RepairSlotDone[slot] = RepairSlotTotal[slot];
+                }
             }
             finally
             {

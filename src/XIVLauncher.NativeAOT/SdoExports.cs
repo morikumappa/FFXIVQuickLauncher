@@ -651,6 +651,37 @@ public static class SdoExports
         var storeHash  = Convert.ToHexString(
             System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(normalized)))[..16];
         var patchStore = Path.Combine(CnPaths.ApplicationSupport, "patchstore", storeHash);
+
+        // 复查 P2-8：旧全局 patchstore（patchstore 下直接放包，不经隔离子目录）已随 P0-1 弃用，
+        // 在入口处顺手清理：新布局的隔离子目录名一律是 16 位十六进制，只删除不匹配该形态的
+        // 子目录（.done 标记等都在隔离子目录内，不会误删）。本机无旧残留时空跑，开销可忽略
+        try
+        {
+            var patchStoreRoot = Path.Combine(CnPaths.ApplicationSupport, "patchstore");
+            if (Directory.Exists(patchStoreRoot))
+            {
+                foreach (var dir in Directory.EnumerateDirectories(patchStoreRoot))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (name.Length == 16 && name.All(char.IsAsciiHexDigit))
+                        continue;
+                    try
+                    {
+                        Directory.Delete(dir, recursive: true);
+                        Log.Information("SDO: 已清理旧全局 patchstore 条目 {Entry}", name);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warning(ex, "SDO: 清理旧 patchstore 条目失败 {Entry}", name);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "SDO: 扫描旧 patchstore 失败，跳过清理");
+        }
+
         var result = SdoV3Services.RunV3UpdateAsync(gamePathDir, patchStore).GetAwaiter().GetResult();
         return result;
     });
