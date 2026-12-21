@@ -83,7 +83,7 @@ public static class SdoV3Services
 
     /// <summary>按挂载点找路径所在卷：Unix 的 Path.GetPathRoot 只认 "/"，外置盘路径会错查系统盘。
     /// 用 DriveInfo.GetDrives() 的最长前缀匹配定位真实挂载卷（/Volumes/xxx 会作为独立卷返回）。
-    /// 复查 P1-3：根卷（"/"）必须保留——原 name.Length<=1 写法把它过滤掉，装在系统盘时
+    /// 复查 P1-3：根卷（"/"）必须保留——原写法按 name 长度不大于 1 过滤掉了 "/"，装在系统盘时
     /// 预检整段失效；前缀匹配要求分隔符边界，防 /Volumes/A 误配 /Volumes/AB/…。</summary>
     private static DriveInfo? FindDriveForPath(string path)
     {
@@ -121,6 +121,20 @@ public static class SdoV3Services
         }
         // 无任何匹配（如相对路径）回退根卷，保证预检不因找不到卷而静默跳过
         return best ?? new DriveInfo("/");
+    }
+
+    /// <summary>抢占一个空闲槽位并独占到显式释放（复查 P1-4）：原「每文件自增取模」在大文件
+    /// 占槽期间会让后启动的任务抢到同一槽，UI 显示错文件/进度跳。活跃 worker 数 ≤ 槽数
+    ///（两处调用点的并行度都等于槽数），必能拿到；全忙时短暂让出线程等归还。</summary>
+    private static async Task<int> AcquireSlotAsync(int[] slotBusy, CancellationToken ct)
+    {
+        while (true)
+        {
+            for (var i = 0; i < slotBusy.Length; i++)
+                if (Interlocked.CompareExchange(ref slotBusy[i], 1, 0) == 0)
+                    return i;
+            await Task.Delay(1, ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>分块 MD5 校验，每读一块（1 MB）推进一次槽位进度——MD5.HashDataAsync 无中间回调，
@@ -387,42 +401,50 @@ public static class SdoV3Services
         // brokenFlags 按 manifest 下标记录，保持 toRepair 顺序与清单一致
         var brokenFlags = new bool[entries.Count];
         var verifyOptions = new ParallelOptions { MaxDegreeOfParallelism = verifyConcurrency, CancellationToken = repairCt };
-        var slotCounter = -1;
+        // 复查 P1-4：槽位 worker 独占（0=空闲 1=占用），worker 拿到槽后持有到当前文件结束
+        var verifySlotBusy = new int[slotCount];
         try
         {
             await Parallel.ForEachAsync(Enumerable.Range(0, entries.Count), verifyOptions, async (entryIndex, ct) =>
         {
             var entry = entries[entryIndex];
-            var slot = (int)(((uint)Interlocked.Increment(ref slotCounter)) % (uint)slotCount);
-            RepairSlotFiles[slot] = entry.WindowsPath;
-            RepairSlotTotal[slot] = entry.Size;
-            RepairSlotDone[slot] = 0;
-
-            var localPath = Path.Combine(gameDir, entry.LocalPath);
-            var broken = true;
+            var slot  = await AcquireSlotAsync(verifySlotBusy, ct).ConfigureAwait(false);
             try
             {
-                if (!File.Exists(localPath))
+                RepairSlotFiles[slot] = entry.WindowsPath;
+                RepairSlotTotal[slot] = entry.Size;
+                RepairSlotDone[slot] = 0;
+
+                var localPath = Path.Combine(gameDir, entry.LocalPath);
+                var broken = true;
+                try
                 {
-                    // 缺失即坏，无内容可读
+                    if (!File.Exists(localPath))
+                    {
+                        // 缺失即坏，无内容可读
+                    }
+                    else if (new FileInfo(localPath).Length != entry.Size)
+                    {
+                        // 大小快筛已判坏
+                    }
+                    else if (await VerifyFileMd5WithProgressAsync(localPath, entry.Md5, slot, ct).ConfigureAwait(false))
+                    {
+                        broken = false;
+                    }
+                    else
+                    {
+                        Log.Information("SDO repair: MD5 不符, 加入修复 {Path}", entry.WindowsPath);
+                    }
                 }
-                else if (new FileInfo(localPath).Length != entry.Size)
+                finally
                 {
-                    // 大小快筛已判坏
-                }
-                else if (await VerifyFileMd5WithProgressAsync(localPath, entry.Md5, slot, ct).ConfigureAwait(false))
-                {
-                    broken = false;
-                }
-                else
-                {
-                    Log.Information("SDO repair: MD5 不符, 加入修复 {Path}", entry.WindowsPath);
+                    brokenFlags[entryIndex] = broken;
+                    Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
                 }
             }
             finally
             {
-                brokenFlags[entryIndex] = broken;
-                Interlocked.Add(ref RepairVerifyDoneBytes, entry.Size);
+                Volatile.Write(ref verifySlotBusy[slot], 0);
             }
         }).ConfigureAwait(false);
         }
@@ -483,16 +505,19 @@ public static class SdoV3Services
         var doneBytes = 0L;
 
         var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, concurrentCount), CancellationToken = repairCt };
-        var downloadSlotCounter = -1;
+        // 复查 P1-4：槽位 worker 独占（0=空闲 1=占用），注释原称「各 worker 稳定持有各自槽位」
+        // 与旧的每文件取模实现不符，现实现为真正的独占：拿到槽持有到文件结束再归还
+        var downloadSlotBusy = new int[downloadSlotCount];
         try
         {
             await Parallel.ForEachAsync(toRepair, options, async (entry, ct) =>
         {
-            // 槽位独占：活跃 worker 数 ≤ 槽数（=并发度），各 worker 稳定持有各自槽位
-            var slot = (int)(((uint)Interlocked.Increment(ref downloadSlotCounter)) % (uint)downloadSlotCount);
-            RepairSlotFiles[slot] = entry.WindowsPath;
-            RepairSlotTotal[slot] = entry.Size;
-            RepairSlotDone[slot] = 0;
+            var slot = await AcquireSlotAsync(downloadSlotBusy, ct).ConfigureAwait(false);
+            try
+            {
+                RepairSlotFiles[slot] = entry.WindowsPath;
+                RepairSlotTotal[slot] = entry.Size;
+                RepairSlotDone[slot] = 0;
 
             var localPath = Path.Combine(gameDir, entry.LocalPath);
             var tmpPath   = localPath + ".tmp";
@@ -552,6 +577,12 @@ public static class SdoV3Services
             {
                 // 槽位收尾：充满表示该文件已处理完（UI 按 Done<Total 只显示活跃中的条目）
                 RepairSlotDone[slot] = RepairSlotTotal[slot];
+            }
+            }
+            finally
+            {
+                // 复查 P1-4：归还槽位（异常路径也归还）
+                Volatile.Write(ref downloadSlotBusy[slot], 0);
             }
         }).ConfigureAwait(false);
         }

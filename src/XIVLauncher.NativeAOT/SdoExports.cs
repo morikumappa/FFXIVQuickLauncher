@@ -587,12 +587,18 @@ public static class SdoExports
             ? Volatile.Read(ref SdoV3Services.RepairVerifyTotalBytes)
             : Volatile.Read(ref SdoV3Services.RepairTotalBytes);
 
-        var slotCount = SdoV3Services.RepairSlotFiles.Length;
+        // 复查 P1-4：三个数组在 verify→download 切换时会被整体替换（4 槽 → 8~16 槽），
+        // 边读边被换会长度与索引不一致（IndexOutOfRangeException 被吞成错误 JSON，UI 进度闪断）。
+        // 先快照引用到局部变量，再按三者最小长度读取——最多显示切相瞬间的旧快照，不会崩
+        var slotFiles = SdoV3Services.RepairSlotFiles;
+        var slotDone  = SdoV3Services.RepairSlotDone;
+        var slotTotal = SdoV3Services.RepairSlotTotal;
+        var slotCount = Math.Min(slotFiles.Length, Math.Min(slotDone.Length, slotTotal.Length));
         var slots = new SdoVerifySlot[slotCount];
         for (var i = 0; i < slotCount; i++)
-            slots[i] = new SdoVerifySlot(SdoV3Services.RepairSlotFiles[i] ?? "",
-                Volatile.Read(ref SdoV3Services.RepairSlotDone[i]),
-                Volatile.Read(ref SdoV3Services.RepairSlotTotal[i]));
+            slots[i] = new SdoVerifySlot(slotFiles[i] ?? "",
+                Volatile.Read(ref slotDone[i]),
+                Volatile.Read(ref slotTotal[i]));
         return new SdoRepairProgress(phase, done, total, slots);
     });
 
