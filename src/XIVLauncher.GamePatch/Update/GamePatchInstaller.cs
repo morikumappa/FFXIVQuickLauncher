@@ -432,8 +432,12 @@ public sealed class GamePatchInstaller : IDisposable
 
                 if (isFinalHop && (expectedTargetSize < 0 || string.IsNullOrWhiteSpace(expectedTargetMd5)))
                 {
-                    // P2-7：最后一跳目标不在最新清单 = 该文件在新版被删除。跳过并登记，不让整个更新
-                    // 失败，也不擅自删文件（多余文件交给「修复游戏文件」处理）
+                    // P2-7（复查）：最后一跳目标不在最新清单 = 该文件在新版被删除。普通文件跳过并登记，
+                    // 不让整个更新失败，也不擅自删文件（多余文件交给「修复游戏文件」处理）。
+                    // 版本文件例外必须硬失败：.ver 被跳过 = 版本不推进却可能报成功（与复查 P0-1 的
+                    // incomplete 语义叠加成「成功但没更新」的静默混合版本）
+                    if (gameRelativePath.EndsWith(".ver", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"版本文件不在最新清单且计划无目标版本, 版本无法推进, 更新中止: {targetRelativePath}");
                     Log.Warning("[V3Patch] 目标不在最新清单, 跳过差分 {Path}", targetRelativePath);
                     reachedTargetFiles.TryAdd(gameRelativePath, 0);
                     Interlocked.Increment(ref state.Applied);
