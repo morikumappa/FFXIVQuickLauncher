@@ -697,111 +697,121 @@ public static class SdoV3Services
         var v3Cts = new CancellationTokenSource();
         V3Cts = v3Cts;
 
-        // 复查 P1-6：消费待取消标志——用户在上一轮导出开始前点的取消在此生效，
-        // 本轮立即以 cancelled 返回；标志已消费，之后的新一轮更新不受残留取消影响
-        if (v3CancelPending)
+        // 复查第3轮 P0-2：先消费待取消标志——用户在上一轮导出开始前点的取消在此生效，
+        // 本轮立即以 cancelled 返回；本轮内新到的取消请求经 V3Cts 直接生效
+        var pending = v3CancelPending;
+        v3CancelPending = false;
+        if (pending)
         {
-            v3CancelPending = false;
             Log.Information("SDO V3 update: 开始前收到取消请求, 以 cancelled 返回");
             return new SdoV3UpdateResult("cancelled", 0, 0, 0);
         }
 
-        var currentVersion = CommonRepository.Ffxiv.GetVer(gamePath);
-        using var metadataClient = new GamePatchMetadataClient();
-        var plan = await metadataClient.BuildUpdatePlan(currentVersion, forceUpdate: false).ConfigureAwait(false);
-
-        if (plan == null)
-            return new SdoV3UpdateResult("up-to-date", 0, 0, 0);
-
-        // xdelta shim dylib 解析顺序：AppSupport/lib（手动部署覆盖）→ app 包内 Frameworks/
-        // （构建阶段 Embed Libraries 复制并签名）→ AppContext.BaseDirectory（开发期回退）。
-        var shimFileName = OperatingSystem.IsWindows()
-                               ? "xivlauncher_xdelta_shim.dll"
-                               : "libxivlauncher_xdelta_shim.dylib";
-        var executableDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
-        var shimCandidates = new[]
+        try
         {
-            Path.Combine(CnPaths.ApplicationSupport, "lib", shimFileName),
-            Path.Combine(executableDir, "..", "Frameworks", shimFileName),
-            Path.Combine(AppContext.BaseDirectory, shimFileName),
-        };
+            var currentVersion = CommonRepository.Ffxiv.GetVer(gamePath);
+            using var metadataClient = new GamePatchMetadataClient();
+            var plan = await metadataClient.BuildUpdatePlan(currentVersion, forceUpdate: false).ConfigureAwait(false);
 
-        var shimPath = shimCandidates.FirstOrDefault(File.Exists);
-        if (shimPath == null)
-            return new SdoV3UpdateResult("shim-missing", 0, 0, 0);
+            if (plan == null)
+                return new SdoV3UpdateResult("up-to-date", 0, 0, 0);
 
-        using var installer = new GamePatchInstaller();
-        var vcdiff = new VCDIFFClient(shimPath);
-
-        var progress = new Progress<GamePatchProgress>(p =>
-        {
-            V3Phase    = p.PhaseText;
-            V3File     = p.CurrentFile;
-            V3Progress = (long)p.Progress;
-            V3Total    = (long)p.Total;
-            V3Speed    = p.Speed;
-            V3IsByteProgress = p.IsByteProgress;
-        });
-
-        var patchPath = Directory.CreateDirectory(patchStorePath);
-
-        // P2-8：磁盘空间预检。增量包大小要逐跳拉清单才可知，这里用保守下限（10 GB）——
-        // 覆盖增量包 + 兜底全量下载（13 GB 级文件）的合理余量，不足时提前失败别让用户白等
-        // 同修复预检：按挂载点找卷，Path.GetPathRoot 在 Unix 上会错查系统盘
-        var updateDrive = FindDriveForPath(gamePath.FullName);
-        if (updateDrive != null)
-        {
-            var freeBytes = updateDrive.AvailableFreeSpace;
-            const long minFreeBytes = 10L * 1024 * 1024 * 1024;
-            if (freeBytes < minFreeBytes)
+            // xdelta shim dylib 解析顺序：AppSupport/lib（手动部署覆盖）→ app 包内 Frameworks/
+            // （构建阶段 Embed Libraries 复制并签名）→ AppContext.BaseDirectory（开发期回退）。
+            var shimFileName = OperatingSystem.IsWindows()
+                                   ? "xivlauncher_xdelta_shim.dll"
+                                   : "libxivlauncher_xdelta_shim.dylib";
+            var executableDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+            var shimCandidates = new[]
             {
-                Log.Warning("SDO V3 update: 磁盘空间不足, 卷 {Volume} 可用 {Free} 字节, 预检下限 {Min} 字节",
-                    updateDrive.Name, freeBytes, minFreeBytes);
-                return new SdoV3UpdateResult("disk-full", 0, 0, 0);
+                Path.Combine(CnPaths.ApplicationSupport, "lib", shimFileName),
+                Path.Combine(executableDir, "..", "Frameworks", shimFileName),
+                Path.Combine(AppContext.BaseDirectory, shimFileName),
+            };
+
+            var shimPath = shimCandidates.FirstOrDefault(File.Exists);
+            if (shimPath == null)
+                return new SdoV3UpdateResult("shim-missing", 0, 0, 0);
+
+            using var installer = new GamePatchInstaller();
+            var vcdiff = new VCDIFFClient(shimPath);
+
+            var progress = new Progress<GamePatchProgress>(p =>
+            {
+                V3Phase    = p.PhaseText;
+                V3File     = p.CurrentFile;
+                V3Progress = (long)p.Progress;
+                V3Total    = (long)p.Total;
+                V3Speed    = p.Speed;
+                V3IsByteProgress = p.IsByteProgress;
+            });
+
+            var patchPath = Directory.CreateDirectory(patchStorePath);
+
+            // P2-8：磁盘空间预检。增量包大小要逐跳拉清单才可知，这里用保守下限（10 GB）——
+            // 覆盖增量包 + 兜底全量下载（13 GB 级文件）的合理余量，不足时提前失败别让用户白等
+            // 同修复预检：按挂载点找卷，Path.GetPathRoot 在 Unix 上会错查系统盘
+            var updateDrive = FindDriveForPath(gamePath.FullName);
+            if (updateDrive != null)
+            {
+                var freeBytes = updateDrive.AvailableFreeSpace;
+                const long minFreeBytes = 10L * 1024 * 1024 * 1024;
+                if (freeBytes < minFreeBytes)
+                {
+                    Log.Warning("SDO V3 update: 磁盘空间不足, 卷 {Volume} 可用 {Free} 字节, 预检下限 {Min} 字节",
+                        updateDrive.Name, freeBytes, minFreeBytes);
+                    return new SdoV3UpdateResult("disk-full", 0, 0, 0);
+                }
             }
-        }
 
-        try
-        {
-            await installer.InstallAsync(
-                plan, gamePath, patchPath, vcdiff,
-                // P0-2 续跑：保留包缓存（重跑按 size+MD5 复用）+ .done 标记支持整包跳过；
-                // 取消/失败时 patchstore 一并保留，只有全链成功后才清
-                keepPatches: true,
-                progressUpdateInterval: TimeSpan.FromMilliseconds(500),
-                progress,
-                v3Cts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            Log.Information("SDO V3 update cancelled after {Packages} packages", installer.CompletedPackageCount);
-            return new SdoV3UpdateResult("cancelled", installer.CompletedPackageCount, 0, 0);
-        }
+            try
+            {
+                await installer.InstallAsync(
+                    plan, gamePath, patchPath, vcdiff,
+                    // P0-2 续跑：保留包缓存（重跑按 size+MD5 复用）+ .done 标记支持整包跳过；
+                    // 取消/失败时 patchstore 一并保留，只有全链成功后才清
+                    keepPatches: true,
+                    progressUpdateInterval: TimeSpan.FromMilliseconds(500),
+                    progress,
+                    v3Cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                Log.Information("SDO V3 update cancelled after {Packages} packages", installer.CompletedPackageCount);
+                return new SdoV3UpdateResult("cancelled", installer.CompletedPackageCount, 0, 0);
+            }
 
-        var newVersion = CommonRepository.Ffxiv.GetVer(gamePath);
-        Log.Information("SDO V3 update done: {From} -> {To} (ver now {New})", plan.CurrentDataVersion, plan.TargetDataVersion, newVersion);
+            var newVersion = CommonRepository.Ffxiv.GetVer(gamePath);
+            Log.Information("SDO V3 update done: {From} -> {To} (ver now {New})", plan.CurrentDataVersion, plan.TargetDataVersion, newVersion);
 
-        // 复查 P0-1：版本未推进到目标不能报 ok——否则 UI 提示「更新完成」而文件可能是混合版本。
-        // 返回 incomplete 并保留 patchstore（含 .done 标记），用户重新点更新可续跑补齐
-        if (!string.Equals(newVersion, plan.TargetGameVersion, StringComparison.Ordinal))
-        {
-            Log.Warning("[V3Patch] 版本未推进到目标（now {Now} / target {Target}）, 返回 incomplete 并保留更新包缓存 {Store}",
-                newVersion, plan.TargetGameVersion, patchStorePath);
-            return new SdoV3UpdateResult("incomplete", installer.CompletedPackageCount, 0, 0);
-        }
+            // 复查 P0-1：版本未推进到目标不能报 ok——否则 UI 提示「更新完成」而文件可能是混合版本。
+            // 返回 incomplete 并保留 patchstore（含 .done 标记），用户重新点更新可续跑补齐
+            if (!string.Equals(newVersion, plan.TargetGameVersion, StringComparison.Ordinal))
+            {
+                Log.Warning("[V3Patch] 版本未推进到目标（now {Now} / target {Target}）, 返回 incomplete 并保留更新包缓存 {Store}",
+                    newVersion, plan.TargetGameVersion, patchStorePath);
+                return new SdoV3UpdateResult("incomplete", installer.CompletedPackageCount, 0, 0);
+            }
 
-        // 版本已推进到目标才清空 patchstore（keepPatches:true 否则会无限累积）
-        try
-        {
-            Directory.Delete(patchStorePath, true);
-            Log.Information("[V3Patch] 全链完成, 清理更新包缓存 {Path}", patchStorePath);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "[V3Patch] 清理更新包缓存失败（不影响更新结果）{Path}", patchStorePath);
-        }
+            // 版本已推进到目标才清空 patchstore（keepPatches:true 否则会无限累积）
+            try
+            {
+                Directory.Delete(patchStorePath, true);
+                Log.Information("[V3Patch] 全链完成, 清理更新包缓存 {Path}", patchStorePath);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "[V3Patch] 清理更新包缓存失败（不影响更新结果）{Path}", patchStorePath);
+            }
 
-        return new SdoV3UpdateResult("ok", plan.Packages.Count, plan.Packages.Count, 0);
+            return new SdoV3UpdateResult("ok", plan.Packages.Count, plan.Packages.Count, 0);
+        }
+        finally
+        {
+            // 复查第3轮 P0-2：任何退出路径（运行中被取消 / 正常完成 / 异常）都清空待取消标志，
+            // 否则「取消一次 → 下一次更新被开头检查吞掉」；取消请求本身仍由 V3Cts 即时生效
+            v3CancelPending = false;
+        }
     }
 }
 
