@@ -35,7 +35,11 @@ public class HttpClientDownloadWithProgress : IDisposable
     {
         response.EnsureSuccessStatusCode();
 
-        var totalBytes = response.Content.Headers.ContentLength;
+        // 复查第4轮 L2：gzip 时 Content-Length 是压缩长度，而下方计数按解压后字节累加，
+        // 拿它当分母会让百分比超 100——gzip 响应直接置 null（无分母，不报百分比）
+        var totalBytes = response.Content.Headers.ContentEncoding.Contains("gzip")
+            ? null
+            : response.Content.Headers.ContentLength;
 
         using var contentStream = await this.GetDecompressedStream(response).ConfigureAwait(false);
         await this.ProcessContentStream(totalBytes, contentStream).ConfigureAwait(false);
@@ -93,8 +97,8 @@ public class HttpClientDownloadWithProgress : IDisposable
             return;
 
         double? progressPercentage = null;
-        if (totalDownloadSize.HasValue)
-            progressPercentage = Math.Round((double)totalBytesRead / totalDownloadSize.Value * 100, 2);
+        if (totalDownloadSize.HasValue && totalDownloadSize.Value > 0)
+            progressPercentage = Math.Min(100, Math.Round((double)totalBytesRead / totalDownloadSize.Value * 100, 2));
 
         this.ProgressChanged(totalDownloadSize, totalBytesRead, progressPercentage);
     }

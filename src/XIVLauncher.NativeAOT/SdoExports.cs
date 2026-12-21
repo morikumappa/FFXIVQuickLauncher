@@ -89,8 +89,9 @@ public static class SdoExports
     [UnmanagedCallersOnly(EntryPoint = "trySdoLogin")]
     public static nint TrySdoLogin(nint username, nint password, nint otp, bool repair) => Run(() =>
     {
-        // 注：otp（动态码）暂未单独接线——SDO 静态登录的验证码/风控分支由 channel 内部处理，
-        // 独立动态码参数待 P1 联调确认其在 AtmoOmen 流程中的位置后再接
+        // 复查第4轮 L4：Swift 侧从不传非 nil 的 otp（动态密码走密码框，形参保留占位、ABI 不动）。
+        // SDO 静态登录的验证码/风控分支由 channel 内部处理；真接独立动态码时在
+        // StaticLoginChannel 的 showVerificationCode 回调接线，不要走这个形参
         var profile = CnDeviceProfile.Load();
         var request = LoginRequest.Create
         (

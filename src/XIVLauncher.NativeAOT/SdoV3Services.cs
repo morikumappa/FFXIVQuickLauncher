@@ -673,13 +673,14 @@ public static class SdoV3Services
 
     // ---------- V3 增量更新（AtmoOmen GamePatch 架构：版本图 → 增量 zip → vcdiff 应用） ----------
 
-    /// <summary>V3 增量更新进度（轮询用）</summary>
-    public static string V3Phase  = string.Empty;
-    public static string V3File   = string.Empty;
+    /// <summary>V3 增量更新进度（轮询用）。复查第4轮 L9：进度回调线程写、导出轮询线程读，
+    /// string/bool 用 volatile 保证跨线程可见性；long 写走 Volatile.Write 与导出侧 Volatile.Read 配对</summary>
+    public static volatile string V3Phase  = string.Empty;
+    public static volatile string V3File   = string.Empty;
     public static long   V3Progress;
     public static long   V3Total;
     public static long   V3Speed;
-    public static bool   V3IsByteProgress;
+    public static volatile bool   V3IsByteProgress;
 
     /// <summary>
     /// V3 版本检查：读本地 ffxivgame.ver → ver2.dat 版本图 BFS → null（已最新）或更新计划（包链）。
@@ -706,7 +707,9 @@ public static class SdoV3Services
     /// </summary>
     public static async Task<SdoV3UpdateResult> RunV3UpdateAsync(DirectoryInfo gamePath, string patchStorePath)
     {
-        // P0-2：取消源在每次运行开头重建——沿用上一轮遗留（可能已取消）的实例会让本轮立即被取消
+        // P0-2：取消源在每次运行开头重建——沿用上一轮遗留（可能已取消）的实例会让本轮立即被取消。
+        // 复查第4轮 L9：旧实例有意不 Dispose——CancelV3Update 可能并发引用 V3Cts，
+        // Dispose 需要与 Cancel 共用锁才安全，而每轮只泄漏一个 CTS 量级可忽略；保持现状
         var v3Cts = new CancellationTokenSource();
         V3Cts = v3Cts;
 
@@ -753,9 +756,9 @@ public static class SdoV3Services
             {
                 V3Phase    = p.PhaseText;
                 V3File     = p.CurrentFile;
-                V3Progress = (long)p.Progress;
-                V3Total    = (long)p.Total;
-                V3Speed    = p.Speed;
+                Volatile.Write(ref V3Progress, (long)p.Progress);
+                Volatile.Write(ref V3Total, (long)p.Total);
+                Volatile.Write(ref V3Speed, p.Speed);
                 V3IsByteProgress = p.IsByteProgress;
             });
 
