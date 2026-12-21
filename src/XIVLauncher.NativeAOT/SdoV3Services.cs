@@ -170,7 +170,16 @@ public static class SdoV3Services
     /// 中断进行中下载，当前正在合并的文件完成后停止（shim 无取消接口）。</summary>
     public static CancellationTokenSource V3Cts = new();
 
-    public static void CancelV3Update() => V3Cts.Cancel();
+    // 复查 P1-6：待取消标志。用户在导出真正开始前点取消会打在旧 CTS 实例上（本轮开头换新
+    // CTS 后丢失）；置标志让下一轮 RunV3UpdateAsync 开头立刻以 cancelled 返回。
+    // volatile：CancelV3Update 在 Swift 取消线程调用，RunV3UpdateAsync 在工作线程读
+    private static volatile bool v3CancelPending;
+
+    public static void CancelV3Update()
+    {
+        v3CancelPending = true;
+        V3Cts.Cancel();
+    }
 
     // ---------- V3 完整性校验（修复工具地基，计划 §9.2） ----------
 
@@ -659,6 +668,15 @@ public static class SdoV3Services
         // P0-2：取消源在每次运行开头重建——沿用上一轮遗留（可能已取消）的实例会让本轮立即被取消
         var v3Cts = new CancellationTokenSource();
         V3Cts = v3Cts;
+
+        // 复查 P1-6：消费待取消标志——用户在上一轮导出开始前点的取消在此生效，
+        // 本轮立即以 cancelled 返回；标志已消费，之后的新一轮更新不受残留取消影响
+        if (v3CancelPending)
+        {
+            v3CancelPending = false;
+            Log.Information("SDO V3 update: 开始前收到取消请求, 以 cancelled 返回");
+            return new SdoV3UpdateResult("cancelled", 0, 0, 0);
+        }
 
         var currentVersion = CommonRepository.Ffxiv.GetVer(gamePath);
         using var metadataClient = new GamePatchMetadataClient();
