@@ -136,6 +136,9 @@ public sealed class GamePatchInstaller : IDisposable
                                && string.CompareOrdinal(localVer, recordedVer) >= 0;
                 if (canSkip)
                 {
+                    // 复查 P1-6：续跑跳过的包也计数（语义=本轮已确认完成的包数，含上轮遗留），
+                    // 否则取消/中断上报的「已完成 N 个包」偏小
+                    CompletedPackageCount++;
                     Log.Information("[V3Patch] 更新包上轮已完成, 续跑跳过 {PackageName}（本地版本 {Local} 不落后于标记 {Recorded}）",
                         packageName, localVer, recordedVer);
                     continue;
