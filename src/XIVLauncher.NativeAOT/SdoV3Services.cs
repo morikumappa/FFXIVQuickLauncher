@@ -82,10 +82,13 @@ public static class SdoV3Services
     public static void CancelRepair() => RepairCts.Cancel();
 
     /// <summary>按挂载点找路径所在卷：Unix 的 Path.GetPathRoot 只认 "/"，外置盘路径会错查系统盘。
-    /// 用 DriveInfo.GetDrives() 的最长前缀匹配定位真实挂载卷（/Volumes/xxx 会作为独立卷返回）。</summary>
+    /// 用 DriveInfo.GetDrives() 的最长前缀匹配定位真实挂载卷（/Volumes/xxx 会作为独立卷返回）。
+    /// 复查 P1-3：根卷（"/"）必须保留——原 name.Length<=1 写法把它过滤掉，装在系统盘时
+    /// 预检整段失效；前缀匹配要求分隔符边界，防 /Volumes/A 误配 /Volumes/AB/…。</summary>
     private static DriveInfo? FindDriveForPath(string path)
     {
-        DriveInfo? best = null;
+        DriveInfo? best    = null;
+        var        bestLen = 0;
         foreach (var drive in DriveInfo.GetDrives())
         {
             try
@@ -93,17 +96,31 @@ public static class SdoV3Services
                 if (!drive.IsReady)
                     continue;
                 var name = drive.Name;
-                if (name.Length <= 1 || name.Length <= (best?.Name.Length ?? 0))
+                // 只排除空名与 Windows 盘符形态（"X:"），根卷 "/" 保留
+                if (string.IsNullOrEmpty(name) || (name.Length == 2 && name[1] == ':'))
                     continue;
-                if (path.StartsWith(name, StringComparison.OrdinalIgnoreCase))
-                    best = drive;
+                var norm = name == "/"
+                    ? "/"
+                    : name.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (norm.Length == 0)
+                    continue;
+                var boundary = norm == "/" ? "/" : norm + "/";
+                if (!path.Equals(norm, StringComparison.OrdinalIgnoreCase) &&
+                    !path.StartsWith(boundary, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (norm.Length > bestLen)
+                {
+                    best    = drive;
+                    bestLen = norm.Length;
+                }
             }
             catch
             {
                 // 热插拔卷枚举可能抛异常，跳过该卷
             }
         }
-        return best;
+        // 无任何匹配（如相对路径）回退根卷，保证预检不因找不到卷而静默跳过
+        return best ?? new DriveInfo("/");
     }
 
     /// <summary>分块 MD5 校验，每读一块（1 MB）推进一次槽位进度——MD5.HashDataAsync 无中间回调，
