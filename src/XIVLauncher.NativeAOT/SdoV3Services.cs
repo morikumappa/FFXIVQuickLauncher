@@ -687,18 +687,24 @@ public static class SdoV3Services
         var newVersion = CommonRepository.Ffxiv.GetVer(gamePath);
         Log.Information("SDO V3 update done: {From} -> {To} (ver now {New})", plan.CurrentDataVersion, plan.TargetDataVersion, newVersion);
 
-        // P0-2：确认版本已推进到目标后才清空 patchstore（keepPatches:true 否则会无限累积）
-        if (string.Equals(newVersion, plan.TargetGameVersion, StringComparison.Ordinal))
+        // 复查 P0-1：版本未推进到目标不能报 ok——否则 UI 提示「更新完成」而文件可能是混合版本。
+        // 返回 incomplete 并保留 patchstore（含 .done 标记），用户重新点更新可续跑补齐
+        if (!string.Equals(newVersion, plan.TargetGameVersion, StringComparison.Ordinal))
         {
-            try
-            {
-                Directory.Delete(patchStorePath, true);
-                Log.Information("[V3Patch] 全链完成, 清理更新包缓存 {Path}", patchStorePath);
-            }
-            catch (Exception ex)
-            {
-                Log.Warning(ex, "[V3Patch] 清理更新包缓存失败（不影响更新结果）{Path}", patchStorePath);
-            }
+            Log.Warning("[V3Patch] 版本未推进到目标（now {Now} / target {Target}）, 返回 incomplete 并保留更新包缓存 {Store}",
+                newVersion, plan.TargetGameVersion, patchStorePath);
+            return new SdoV3UpdateResult("incomplete", installer.CompletedPackageCount, 0, 0);
+        }
+
+        // 版本已推进到目标才清空 patchstore（keepPatches:true 否则会无限累积）
+        try
+        {
+            Directory.Delete(patchStorePath, true);
+            Log.Information("[V3Patch] 全链完成, 清理更新包缓存 {Path}", patchStorePath);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "[V3Patch] 清理更新包缓存失败（不影响更新结果）{Path}", patchStorePath);
         }
 
         return new SdoV3UpdateResult("ok", plan.Packages.Count, plan.Packages.Count, 0);

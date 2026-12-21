@@ -638,7 +638,13 @@ public static class SdoExports
         if (!gamePathDir.Exists)
             return new SdoErrorResult("游戏目录无效，请检查设置中的游戏安装路径");
 
-        var patchStore = Path.Combine(CnPaths.ApplicationSupport, "patchstore");
+        // 复查 P0-1：patchstore 按游戏目录隔离（完整路径规范化后 SHA256 前 16 位十六进制子目录），
+        // 多个安装共存时续跑标记/包缓存互不污染；旧的全局 patchstore 不再读取（自然弃用）
+        var normalized = Path.GetFullPath(path)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var storeHash  = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(normalized)))[..16];
+        var patchStore = Path.Combine(CnPaths.ApplicationSupport, "patchstore", storeHash);
         var result = SdoV3Services.RunV3UpdateAsync(gamePathDir, patchStore).GetAwaiter().GetResult();
         return result;
     });
