@@ -131,9 +131,9 @@ public sealed class GamePatchInstaller : IDisposable
             {
                 var recordedVer = (await File.ReadAllTextAsync(packageDoneMarker, cancellationToken).ConfigureAwait(false)).Trim();
                 var localVer    = ReadLocalGameVersion(gamePath.FullName);
-                var canSkip     = !string.IsNullOrEmpty(recordedVer)
-                               && !string.IsNullOrEmpty(localVer)
-                               && string.CompareOrdinal(localVer, recordedVer) >= 0;
+                // 复查第3轮 P1-6：分段数值比较（字典序在版本号不补零时会误判，如 9 > 11）；
+                // 任一版本为空或解析失败时 CompareGameVersion 返回 int.MinValue → 不跳过（宁可重跑）
+                var canSkip     = CompareGameVersion(localVer, recordedVer) >= 0;
                 if (canSkip)
                 {
                     // 复查 P1-6：续跑跳过的包也计数（语义=本轮已确认完成的包数，含上轮遗留），
@@ -1079,6 +1079,28 @@ public sealed class GamePatchInstaller : IDisposable
     private const string USER_AGENT                       = "FF14v3autopatch";
 
     #endregion
+
+    /// <summary>
+    /// 分段数值比较游戏版本号（如 2026.11.25.0000.0000，段数不齐按 0 补齐）。
+    /// 复查第3轮 P1-6：字典序只在版本号零填充时等于数值序，将来出现不补零版本
+    /// （2026.9.1.0000.0000）会把 9 判得比 11 大 → 错误跳过整包。
+    /// 任一段解析失败返回 int.MinValue，调用方按「无法判定 → 不跳过」处理。
+    /// </summary>
+    private static int CompareGameVersion(string? a, string? b)
+    {
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b))
+            return int.MinValue;
+
+        var pa = a.Split('.');
+        var pb = b.Split('.');
+        for (var i = 0; i < Math.Max(pa.Length, pb.Length); i++)
+        {
+            if (!int.TryParse(i < pa.Length ? pa[i] : "0", out var x)) return int.MinValue;
+            if (!int.TryParse(i < pb.Length ? pb[i] : "0", out var y)) return int.MinValue;
+            if (x != y) return x.CompareTo(y);
+        }
+        return 0;
+    }
 
     /// <summary>
     /// 读取本地 game/ffxivgame.ver（游戏版本口径，如 2026.11.25.0000.0000）。
