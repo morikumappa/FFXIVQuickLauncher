@@ -443,8 +443,10 @@ public sealed class GamePatchInstaller : IDisposable
                 var isSmallOrVersion = isSmallFile || isVersionFile;
                 var isLargeFile      = expectedTargetSize >= LARGE_FILE_THRESHOLD;
                 var allowInPlace     = !isSmallOrVersion && fileExists;
-                // P1-5：最终 hop 的 MD5 校验放宽到 ≤64MB（覆盖全部 .index/.index2/.dll/.ver；
-                // shim 原位与重建两条路都走同一输出管线，digest 都会算）。GB 级 .dat0/.bk2 保持
+                // P1-5（复查修正）：最终 hop 的 MD5 校验放宽到 ≤64MB（覆盖全部 .index/.index2/.dll/.ver）。
+                // 注意 shim 在 compute_md5=true 时必走整文件重建（xdelta_bridge 只在 !compute_md5 时
+                // 才允许原位合并），16–64MB 文件因此额外付出「写临时完整文件 + File.Move」的 I/O——
+                // 保留 64MB 是有意取舍：换取这批中小文件的完整性硬校验。GB 级 .dat0/.bk2 保持
                 // 大小 + xdelta 窗口校验，不做全量 MD5。
                 var computeMd5       = isFinalHop        && (isVersionFile || expectedTargetSize is >= 0 and < MD5_COMPUTE_THRESHOLD);
                 // 中间跳的差分产物是中间版本，大小与最新清单必然不同：合并校验不能用最新清单口径
@@ -521,9 +523,14 @@ public sealed class GamePatchInstaller : IDisposable
 
                         // 产物自校验放在内层 try 里：大小/摘要不符走 catch 的兜底全量下载，
                         // 而不是让整个更新失败。中间跳没有最新清单口径，用 shim 统计的目标字节数自校验。
+                        // 注意（复查 §1.7）：重建路径的 TotalTargetBytes 取自写完后的实际文件大小，
+                        // 比对是恒等式；只有原位路径（窗口累计）才有独立校验意义。
+                        // TotalTargetBytes==0 时无法校验，打 warning 而不是静默放过
                         if (applyResult.TotalTargetBytes > 0 &&
                             new FileInfo(targetPath).Length != applyResult.TotalTargetBytes)
                             throw new InvalidDataException($"V3 差分产物大小不匹配: {targetRelativePath}");
+                        else if (applyResult.TotalTargetBytes == 0)
+                            Log.Warning("[V3Patch] shim 未上报目标字节数, 跳过产物大小自校验: {Path}", targetRelativePath);
 
                         if (computeMd5 && !VCDIFFDigestMatches(applyResult, expectedTargetMd5))
                             throw new InvalidDataException($"V3 差分产物校验失败: {targetRelativePath}");
@@ -1057,7 +1064,8 @@ public sealed class GamePatchInstaller : IDisposable
     private const int    MAX_CONCURRENT_MERGES            = 4;
     private const long   SMALL_FILE_MD5_THRESHOLD         = 16L * 1024 * 1024;
     private const long   LARGE_FILE_THRESHOLD             = 64L * 1024 * 1024;
-    // P1-5：最终 hop 产物做 MD5 校验的尺寸上限（原位与重建两路 shim 都会算 digest）
+    // P1-5（复查修正）：最终 hop 产物做 MD5 校验的尺寸上限。代价：16MB~64MB 段的合并因
+    // compute_md5 必走整文件重建（shim 原位与 MD5 互斥），额外一次临时文件写入
     private const long   MD5_COMPUTE_THRESHOLD            = 64L * 1024 * 1024;
     private const long   FREE_SPACE_RESERVE_BYTES         = 64L * 1024 * 1024;
     private const string TEMP_EXTENSION                   = ".tmp";
