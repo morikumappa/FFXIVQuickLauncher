@@ -548,9 +548,10 @@ public static class SdoV3Services
         }
 
         // 对齐官方 GameInstaller：安装/修复完成后确保 ffxivgame.bck 与 .ver 一致。
-        // .bck 是官方安装器的产物、不在清单里，缺了它客户端版本校验过不去（2026-12-12 全新安装实测黑屏）
-        var verPath = Path.Combine(gameDir, "ffxivgame.ver");
-        var bckPath = Path.Combine(gameDir, "ffxivgame.bck");
+        // .bck 是官方安装器的产物、不在清单里，缺了它客户端版本校验过不去（2026-12-12 全新安装实测黑屏）。
+        // gameDir 是安装根而 .ver/.bck 在 game/ 下（复查 P0-2：原写法漏 game 段，File.Exists 恒 false，拷贝从未执行过）
+        var verPath = Path.Combine(gameDir, "game", "ffxivgame.ver");
+        var bckPath = Path.Combine(gameDir, "game", "ffxivgame.bck");
         if (File.Exists(verPath))
         {
             try { File.Copy(verPath, bckPath, overwrite: true); }
