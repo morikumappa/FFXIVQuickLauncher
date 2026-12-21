@@ -298,3 +298,5 @@ docs/
 .wrangler/
 .reasonix
 .codegraph
+# cargo 构建产物（复查第4轮 L11：此前误跟踪了 .rustc_info.json/CACHEDIR.TAG）
+src/XIVLauncher.XdeltaShim/target/

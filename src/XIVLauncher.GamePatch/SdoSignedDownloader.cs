@@ -46,13 +46,17 @@ public static class SdoSignedDownloader
     private static long ThrottleBytes;
 
     /// <summary>
-    /// 设置限速（MB/s，0=不限）。每次变更都重置令牌基线：ThrottleBytes 是全程累计的，
+    /// 设置限速（MB/s，0=不限）。值未变时不重置基线（复查第4轮 #3）：Swift 修复/更新
+    /// 轮询每 250ms 同步一次设置，无条件重置会把令牌桶清零，字节被周期性「豁免」，
+    /// 多连接并发时限速被放大失真。真正变更时仍重置——ThrottleBytes 是全程累计的，
     /// 若带着几十 GB 的历史累计切到新速率，expected = 累计/新速率 会算出天文等待
     /// </summary>
     public static void SetSpeedLimit(double mbPerSec)
     {
-        Volatile.Write(ref SpeedLimitBytesPerSecond,
-            mbPerSec > 0 ? (long)Math.Round(mbPerSec * 1_000_000) : 0);
+        var newLimit = mbPerSec > 0 ? (long)Math.Round(mbPerSec * 1_000_000) : 0;
+        if (Volatile.Read(ref SpeedLimitBytesPerSecond) == newLimit)
+            return;
+        Volatile.Write(ref SpeedLimitBytesPerSecond, newLimit);
         Interlocked.Exchange(ref ThrottleBytes, 0);
         ThrottleWatch.Restart();
     }
@@ -139,9 +143,10 @@ public static class SdoSignedDownloader
                 (!string.IsNullOrEmpty(expectedMd5) && actualMd5 != expectedMd5.ToLowerInvariant()))
                 throw new InvalidDataException($"签名下载校验失败: {targetPath} (size {actualSize}/{expectedSize}, md5 {actualMd5})");
 
-            if (File.Exists(targetPath))
-                File.Delete(targetPath);
-            File.Move(tmpPath, targetPath);
+            // 复查第4轮 L1：tmp 与目标同目录同卷，File.Move(overwrite) 走 rename(2) 原子替换；
+            // 原先先 Delete 再 Move 会留下「目标文件不存在」的空窗，进程被杀时目标丢失
+            //（修复通道幂等可重下，但启动判定会误判为缺文件）
+            File.Move(tmpPath, targetPath, overwrite: true);
         }
         catch
         {
