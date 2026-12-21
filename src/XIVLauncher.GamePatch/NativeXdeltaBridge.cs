@@ -279,15 +279,25 @@ internal sealed class NativeXdeltaBridge : IDisposable
 }
 
 /// <summary>
-/// 按挂载点查找卷与磁盘空间预检（复查 P1-3）。Path.GetPathRoot 在 macOS 上只返回 "/"，
-/// 用它建 DriveInfo 会永远查系统卷——外置盘可用空间充足却误报不足、系统盘预检反而失效。
-/// 与 NativeAOT 侧 SdoV3Services.FindDriveForPath 同口径：保留根卷、排除 Windows 盘符形态、
-/// 前缀匹配要求分隔符边界、无匹配回退根卷。
+/// 按挂载点查找卷与磁盘空间预检（复查 P1-3；复查第3轮 P0-1 补 Windows 分支）。
+/// macOS 上 Path.GetPathRoot 只返回 "/"，用它建 DriveInfo 会永远查系统卷——外置盘可用
+/// 空间充足却误报不足、系统盘预检反而失效；所以 Unix 走 DriveInfo.GetDrives() 最长前缀匹配。
+/// Windows 上 GetPathRoot 直接返回盘根（"C:\"），DriveInfo(root) 合法——上一轮的 Unix 逻辑
+/// 在 Windows 上匹配不到任何卷且回退 "/" 非法，会让增量更新必然失败。
 /// </summary>
 internal static class UnixVolume
 {
     public static DriveInfo? FindDriveForPath(string path)
     {
+        // 按平台分支，不靠盘名长度/斜杠形态猜（复查第3轮硬约束 10）
+        if (OperatingSystem.IsWindows())
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(path));
+            return string.IsNullOrEmpty(root) ? null : new DriveInfo(root);
+        }
+
+        // —— 以下为 Unix（mac）挂载点匹配：保留根卷、排除 Windows 盘符形态、
+        //    分隔符边界、最长前缀，无匹配回退根卷 ——
         DriveInfo? best    = null;
         var        bestLen = 0;
         foreach (var drive in DriveInfo.GetDrives())
@@ -324,11 +334,17 @@ internal static class UnixVolume
 
     public static void EnsureFreeSpace(string targetPath, long expectedSize, long reserveBytes)
     {
-        var drive   = FindDriveForPath(Path.GetFullPath(targetPath));
-        var volume  = drive?.Name ?? "/";
-        var available = drive?.AvailableFreeSpace ?? 0;
+        var drive = FindDriveForPath(Path.GetFullPath(targetPath));
+        if (drive == null)
+        {
+            // 找不到卷（极端路径形态）：跳过预检并记日志，绝不抛「空间不足」误伤更新——复查第3轮 P0-1
+            Log.Warning("[UnixVolume] 找不到 {Path} 所在卷, 跳过磁盘空间预检", targetPath);
+            return;
+        }
+
+        var available = drive.AvailableFreeSpace;
 
         if (available < expectedSize + reserveBytes)
-            throw new IOException($"磁盘空间不足, 需要 {expectedSize + reserveBytes} 字节, 可用 {available} 字节, 卷 {volume}");
+            throw new IOException($"磁盘空间不足, 需要 {expectedSize + reserveBytes} 字节, 可用 {available} 字节, 卷 {drive.Name}");
     }
 }
