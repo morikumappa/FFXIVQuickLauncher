@@ -123,11 +123,26 @@ public sealed class GamePatchInstaller : IDisposable
                                          $"（更新包 {packageIndex + 1}/{plan.Packages.Count}）" :
                                          string.Empty;
 
-            // 续跑（P0-2）：标记只在包尾（.ver 已推进）写，存在即说明该包上轮已完整应用，跳过安全
+            // 续跑（复查 P0-1）：标记存在不足以证明本地确实应用过该包——patchstore 跨安装共享、
+            // 或本地文件被回退后，凭标记跳过会静默产出混合版本且永久卡住。标记内容记录包完成时的
+            // 本地 game/ffxivgame.ver，跳过前要求本地版本不落后于它；读取失败或无法判定一律不跳过
+            //（宁可重跑该包：幂等、已有文件按 size+MD5 复用，不会损坏）
             if (packageDoneMarker != null && File.Exists(packageDoneMarker))
             {
-                Log.Information("[V3Patch] 更新包上轮已完成, 续跑跳过 {PackageName}", packageName);
-                continue;
+                var recordedVer = (await File.ReadAllTextAsync(packageDoneMarker, cancellationToken).ConfigureAwait(false)).Trim();
+                var localVer    = ReadLocalGameVersion(gamePath.FullName);
+                var canSkip     = !string.IsNullOrEmpty(recordedVer)
+                               && !string.IsNullOrEmpty(localVer)
+                               && string.CompareOrdinal(localVer, recordedVer) >= 0;
+                if (canSkip)
+                {
+                    Log.Information("[V3Patch] 更新包上轮已完成, 续跑跳过 {PackageName}（本地版本 {Local} 不落后于标记 {Recorded}）",
+                        packageName, localVer, recordedVer);
+                    continue;
+                }
+                Log.Information("[V3Patch] 续跑标记校验未通过（标记记录 {Recorded}, 本地 {Local}）, 删除陈旧标记并重新处理 {PackageName}",
+                    recordedVer, localVer, packageName);
+                File.Delete(packageDoneMarker);
             }
 
             Log.Information
@@ -327,8 +342,9 @@ public sealed class GamePatchInstaller : IDisposable
             }
             else
             {
-                // 续跑标记（P0-2）：.ver 已随本包最后应用的版本文件推进，写标记后重跑可整包跳过
-                await File.WriteAllTextAsync(packageDoneMarker!, string.Empty, cancellationToken).ConfigureAwait(false);
+                // 续跑标记（复查 P0-1）：内容记录包完成时的本地版本，重跑跳过前据它校验（见上方
+                // 跳过逻辑）。旧版写空串、凭存在即跳过，跨安装/本地回退时会静默产出混合版本
+                await File.WriteAllTextAsync(packageDoneMarker!, ReadLocalGameVersion(gamePath.FullName) ?? string.Empty, cancellationToken).ConfigureAwait(false);
             }
 
             CompletedPackageCount++;
@@ -1039,6 +1055,24 @@ public sealed class GamePatchInstaller : IDisposable
     private const string USER_AGENT                       = "FF14v3autopatch";
 
     #endregion
+
+    /// <summary>
+    /// 读取本地 game/ffxivgame.ver（游戏版本口径，如 2026.11.25.0000.0000）。
+    /// 读取失败返回 null——调用方按「无法判定」处理，续跑不跳过（复查 P0-1）。
+    /// </summary>
+    private static string? ReadLocalGameVersion(string gamePath)
+    {
+        try
+        {
+            var verFile = Path.Combine(gamePath, "game", "ffxivgame.ver");
+            return File.Exists(verFile) ? File.ReadAllText(verFile).Trim() : null;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "[V3Patch] 读取本地版本失败, 路径 {Path}", gamePath);
+            return null;
+        }
+    }
 
     /// <summary>
     /// 中间跳合并的空间预检（expectedSize=-1 时桥内 EnsureFreeSpace 被跳过，非原位合并需自行检查）。
