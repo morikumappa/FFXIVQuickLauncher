@@ -152,7 +152,9 @@ public static class SdoV3Services
             while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
             {
                 md5.AppendData(buffer, 0, read);
-                RepairSlotDone[slot] += read;
+                // P2-12：跨线程可见的单文件进度用 Interlocked 累加（worker 独占槽位后单写者成立，
+                // 但长整型读写在 32 位边界不保证原子，保持显式原子语义）
+                Interlocked.Add(ref RepairSlotDone[slot], read);
             }
         }
         finally
@@ -237,15 +239,18 @@ public static class SdoV3Services
                 if (listedSet.Contains(rel))
                     continue;
 
-                // P1-6 白名单：.bck 由修复流程主动生成、My Games 是用户 cfg/截图、repair_recycler
-                // 与 .tmp 是流程残留、shade 目录与 GameIntegrityChecker.CollectFiles 口径一致——
-                // 这些不在清单也不算损坏，否则装得好的游戏必然返回 damaged
+                // P1-6 白名单（复查 P2-11 与 GameIntegrityChecker.CollectFiles 口径对齐）：.bck 由修复
+                // 流程主动生成、My Games 是用户 cfg/截图、repair_recycler 与 .tmp 是流程残留、
+                // game/LocalVersion3.xml 是 V3 修复拉取的版本记录快照（上游精确跳过）、
+                // shade 只对目录段判断（上游只查目录名；文件名含 shade 的清单外文件仍应报 extra）
                 var name = Path.GetFileName(rel);
+                var segments = rel.Split('/');
                 if (name.Equals("ffxivgame.bck", StringComparison.OrdinalIgnoreCase)      ||
+                    rel.Equals("game/LocalVersion3.xml", StringComparison.OrdinalIgnoreCase) ||
                     rel.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)             ||
                     rel.Contains("/My Games/", StringComparison.OrdinalIgnoreCase)       ||
                     rel.Contains("/repair_recycler/", StringComparison.OrdinalIgnoreCase)||
-                    rel.Split('/').Any(seg => seg.Contains("shade", StringComparison.OrdinalIgnoreCase)))
+                    segments.Take(segments.Length - 1).Any(seg => seg.Contains("shade", StringComparison.OrdinalIgnoreCase)))
                     continue;
 
                 problems.Add(new SdoIntegrityProblem(rel, "extra", 0, new FileInfo(file).Length));
@@ -379,6 +384,8 @@ public static class SdoV3Services
         }
         catch (OperationCanceledException)
         {
+            // 复查 P2-12：清单阶段取消也要复位相位（上一轮可能残留 verify/download，UI 会假显示进行中）
+            RepairPhase = "idle";
             Log.Information("SDO repair cancelled while downloading the file list");
             return new SdoRepairResult("cancelled", 0, 0, 0, []);
         }
@@ -465,6 +472,12 @@ public static class SdoV3Services
             Log.Information("SDO repair cancelled during verify");
             return new SdoRepairResult("cancelled", 0, 0, 0, []);
         }
+        catch (Exception)
+        {
+            // P2-12：非取消异常也要复位相位，否则 UI 停在 verify；异常继续上抛由导出层归一成错误 JSON
+            RepairPhase = "idle";
+            throw;
+        }
 
         var toRepair = new List<ListEntry>();
         for (var i = 0; i < entries.Count; i++)
@@ -537,8 +550,10 @@ public static class SdoV3Services
                 Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
 
                 // P2-10：单文件重试（指数退避），网络抖动一次就标 failed 太脆。
-                // 注意重试会让 RepairDoneBytes 有少量重复累加（进度条可能回跳/超读），不影响结果正确性
+                // 复查 P2-12：attemptBytes 记录本尝试已计入的全局字节，重试前回退——
+                // 原实现重复累加会让总进度回跳/超读
                 var attempt = 1;
+                var attemptBytes = 0L;
                 while (true)
                 {
                     try
@@ -549,9 +564,10 @@ public static class SdoV3Services
                             client, url, localPath, entry.Md5, entry.Size,
                             onBytesRead: read =>
                             {
+                                Interlocked.Add(ref attemptBytes, read);
                                 var done = Interlocked.Add(ref doneBytes, read);
                                 Interlocked.Exchange(ref RepairDoneBytes, done);
-                                RepairSlotDone[slot] += read; // 单文件字节进度，slot 本 worker 独占写
+                                Interlocked.Add(ref RepairSlotDone[slot], read); // P2-12 原子累加；slot 本 worker 独占
                             }, ct).ConfigureAwait(false);
                         break;
                     }
@@ -562,6 +578,12 @@ public static class SdoV3Services
                     catch (Exception ex) when (attempt < REPAIR_ATTEMPT_COUNT)
                     {
                         Log.Warning(ex, "SDO repair attempt {Attempt}/{Count} failed: {Path}", attempt, REPAIR_ATTEMPT_COUNT, entry.WindowsPath);
+                        var rolledBack = Interlocked.Exchange(ref attemptBytes, 0);
+                        if (rolledBack > 0)
+                        {
+                            var done = Interlocked.Add(ref doneBytes, -rolledBack);
+                            Interlocked.Exchange(ref RepairDoneBytes, done);
+                        }
                         await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), ct).ConfigureAwait(false);
                         attempt++;
                     }
@@ -602,6 +624,12 @@ public static class SdoV3Services
             Interlocked.Exchange(ref RepairDoneBytes, doneBytes);
             Log.Information("SDO repair cancelled: repaired={Repaired} failed={Failed} doneBytes={Done}", repaired, failed, doneBytes);
             return new SdoRepairResult("cancelled", repaired, failed, doneBytes, details.ToArray());
+        }
+        catch (Exception)
+        {
+            // P2-12：非取消异常也要复位相位，否则 UI 停在 download；异常继续上抛由导出层归一成错误 JSON
+            RepairPhase = "idle";
+            throw;
         }
 
         // 对齐官方 GameInstaller：安装/修复完成后确保 ffxivgame.bck 与 .ver 一致。
